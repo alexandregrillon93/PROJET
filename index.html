@@ -3905,10 +3905,16 @@ async function readExerciseSessions() {
         ...(dayKeys?.keys || []),
     ].map(read));
     const sessions = new Map();
-    const add = (session, dayIndex) => {
+    const add = (session, dayIndex, dayTitle) => {
         const timestamp = Date.parse(session?.date);
-        if (Number.isFinite(timestamp) && session.exercises)
-            sessions.set(`${timestamp}|${String(dayIndex)}`, session);
+        if (!Number.isFinite(timestamp) || !session.exercises) return;
+        const key = `${timestamp}|${String(dayIndex)}`;
+        const previous = sessions.get(key);
+        sessions.set(key, {
+            ...previous, ...session, dayTitle: dayTitle || session.dayTitle || previous?.dayTitle,
+            exercises: { ...previous?.exercises, ...session.exercises },
+            exerciseMeta: { ...previous?.exerciseMeta, ...session.exerciseMeta },
+        });
     };
     const list = (value) => Array.isArray(value) ? value : [];
     days.forEach((day, index) => {
@@ -3917,15 +3923,29 @@ async function readExerciseSessions() {
         list(day?.history).forEach(session => add(session, dayIndex));
     });
     [training, journal, store].forEach((log) => list(log).forEach((entry) => {
-        if (entry?.status === "completed") add(entry.session, entry.dayIndex);
+        if (entry?.status === "completed") add(entry.session || entry, entry.dayIndex, entry.dayTitle);
     }));
-    list(freestyle).forEach(session => add(session, "freestyle"));
+    list(freestyle).forEach(session => add(session, "freestyle", "Séance libre"));
     return [...sessions.values()].sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
+}
+function isRecordedExerciseSet(set) {
+    return !!set && (!set.coachPrefilled || set.done) && Number.isFinite(Number(set.reps)) && Number(set.reps) > 0;
 }
 function getExerciseHistory(sessions, ex) {
     return sessions.flatMap((session) => {
-        const sets = session.exercises?.[ex.id];
-        const performed = (Array.isArray(sets) ? sets : []).filter((set) => isSetPerformed(set, ex));
+        const byId = session.exercises || {};
+        const name = slugify(ex.name || "");
+        let sets = byId[ex.id];
+        if (!sets && name) {
+            const oldId = Object.keys(byId).find(id => {
+                const info = session.exerciseMeta?.[id] || session.sessionExercises?.find(item => item.id === id);
+                return info?.name
+                    ? slugify(info.name) === name && (!info.category || info.category === ex.category)
+                    : id === name;
+            });
+            sets = byId[oldId];
+        }
+        const performed = (Array.isArray(sets) ? sets : []).filter(isRecordedExerciseSet);
         return performed.length ? [{ ...session, exercises: { [ex.id]: performed } }] : [];
     });
 }
@@ -3942,11 +3962,54 @@ function formatExerciseHistorySets(ex, sets) {
     }).join(" / ");
 }
 function ExerciseTargetCard({ exercise, previous, target, colors }) {
-    if (!target) return null;
+    if (!target && !previous.length) return null;
     return React.createElement("div", { className: "rounded px-2 py-2 mb-2", style: { background: `${colors.good}1a`, border: `1px solid ${colors.good}`, fontSize: 11 } },
         React.createElement("div", { style: { color: colors.muted } }, `Dernière fois · ${formatExerciseHistorySets(exercise, previous)}`),
-        React.createElement("strong", null, `Cible par série · ${formatExerciseHistorySets(exercise, target.sets)}`),
-        React.createElement("div", { style: { color: colors.good, marginTop: 3 } }, target.label));
+        target && React.createElement("strong", null, `Cible par série · ${formatExerciseHistorySets(exercise, target.sets)}`),
+        target && React.createElement("div", { style: { color: colors.good, marginTop: 3 } }, target.label));
+}
+const EXERCISE_HISTORY_CATALOG = new Map(Object.values(POOL).flatMap(exercises => exercises.flatMap(ex =>
+    [[withId(ex).id, ex], [slugify(ex.name), ex]])));
+function SavedSessionsPanel({ close }) {
+    const [sessions, setSessions] = useState(null);
+    const [limit, setLimit] = useState(10);
+    useEffect(() => {
+        let cancelled = false;
+        readExerciseSessions().then(history => {
+            if (cancelled) return;
+            setSessions(history.slice().reverse().flatMap(session => {
+                const exercises = Object.entries(session.exercises).flatMap(([id, sets]) => {
+                    const recorded = (Array.isArray(sets) ? sets : []).filter(isRecordedExerciseSet);
+                    if (!recorded.length) return [];
+                    const info = { ...EXERCISE_HISTORY_CATALOG.get(id), ...session.sessionExercises?.find(ex => ex.id === id),
+                        ...session.exerciseMeta?.[id] };
+                    return [{ id, name: info.name || id.replace(/-/g, " "), summary: formatExerciseHistorySets(info, recorded) }];
+                });
+                return exercises.length ? [{ ...session, exercises }] : [];
+            }));
+        }).catch(() => { if (!cancelled) setSessions([]); });
+        return () => { cancelled = true; };
+    }, []);
+    return React.createElement("div", { className: "mc-v12-modal mc-reference-modal", onClick: close },
+        React.createElement("div", { className: "mc-v12-sheet mc-reference-sheet", role: "dialog", "aria-modal": true,
+            "aria-labelledby": "saved-sessions-title", onClick: event => event.stopPropagation() },
+            React.createElement("div", { className: "flex justify-between items-center gap-3 mb-4" },
+                React.createElement("h2", { id: "saved-sessions-title", className: "mc-section-title" }, "Séances enregistrées"),
+                React.createElement("button", { type: "button", className: "mc-v12-btn", "aria-label": "Fermer", onClick: close }, "Fermer")),
+            sessions === null
+                ? React.createElement("p", { role: "status" }, "Chargement…")
+                : sessions.length === 0
+                    ? React.createElement("p", { role: "status" }, "Aucune série enregistrée dans cette installation de Muscu Coach.")
+                    : React.createElement("div", { className: "flex flex-col gap-3" }, sessions.slice(0, limit).map((session, index) =>
+                        React.createElement("details", { key: `${session.date}-${index}`, className: "mc-v12-card", open: index === 0 || undefined },
+                            React.createElement("summary", { className: "cursor-pointer font-semibold" },
+                                `${new Date(session.date).toLocaleDateString("fr-FR")}${session.dayTitle ? ` · ${session.dayTitle}` : ""}`),
+                            React.createElement("dl", { className: "mt-3 flex flex-col gap-3" }, session.exercises.map(exercise =>
+                                React.createElement("div", { key: exercise.id },
+                                    React.createElement("dt", null, exercise.name),
+                                    React.createElement("dd", { className: "mc-v12-value mt-1" }, exercise.summary))))))),
+            sessions?.length > limit && React.createElement("button", { type: "button", className: "mc-v12-btn mt-3",
+                onClick: () => setLimit(count => count + 10) }, "Afficher les séances précédentes")));
 }
 function getSetTarget(ex, previousSets, rpe, maintain, count = parseSetCount(ex.target)) {
     const validSets = previousSets.filter((set) => Number.isFinite(Number(set?.reps)) && Number(set.reps) > 0 &&
@@ -4682,6 +4745,7 @@ function ProgramBuilder() {
     const [advancedSettings, setAdvancedSettings] = useState({ theme: "dark", units: "kg", voiceNotes: true, widget: true, notifications: true, compact: false });
     const [advancedSettingsReady, setAdvancedSettingsReady] = useState(false);
     const [cycleNotice, setCycleNotice] = useState(null);
+    const [showSavedSessions, setShowSavedSessions] = useState(false);
     const cycleTransition = useRef(false);
     const [voiceRecording, setVoiceRecording] = useState(false);
     const [voiceNotes, setVoiceNotes] = useState([]);
@@ -5120,7 +5184,7 @@ function ProgramBuilder() {
     function updateFreestyleSet(exId, idx, field, value) {
         setFreestyleData((prev) => {
             const arr = getFreestyleSets(exId, prev);
-            arr[idx] = { ...arr[idx], [field]: value };
+            arr[idx] = { ...arr[idx], [field]: value, coachPrefilled: false };
             return { ...prev, exercises: { ...prev.exercises, [exId]: arr } };
         });
     }
@@ -6483,7 +6547,7 @@ function ProgramBuilder() {
         setDayData((prev) => {
             const nextExercises = { ...prev.current.exercises };
             const arr = getExSets(exId, prev);
-            arr[idx] = { ...arr[idx], [field]: value };
+            arr[idx] = { ...arr[idx], [field]: value, coachPrefilled: false };
             nextExercises[exId] = arr;
             const nextData = {
                 ...prev,
@@ -7297,6 +7361,8 @@ function ProgramBuilder() {
                     React.createElement("div", { style: { fontSize: 10, color: "#6E899E" } }, "Objectif"),
                     React.createElement("div", { style: { fontFamily: displayFont, fontSize: 15, fontWeight: 600 } }, { force: "Force", hypertrophie: "Prise de muscle", perte_gras: "Perte de gras", recomposition: "Recomposition" }[answers.goal] || "Prise de muscle"))),
             React.createElement("button", { onClick: () => setMode("result"), className: "py-4 rounded-lg", style: { background: colors.accent, color: "#04141C", fontFamily: displayFont, fontWeight: 700, fontSize: 15 } }, "Voir le programme"),
+            React.createElement("button", { type: "button", className: "mc-v12-btn text-left", onClick: () => setShowSavedSessions(true) },
+                "Séances enregistrées · charges et répétitions"),
             cycleNotice && React.createElement("div", { className: "mc-v12-card", role: "status" }, cycleNotice),
             weekNumber(programStartDate) > CYCLE_WEEKS && (React.createElement("div", { className: "mc-cycle-alert" },
                 React.createElement("span", { style: { fontSize: 20 } }, "↻"),
@@ -8298,6 +8364,8 @@ function ProgramBuilder() {
                     " Commencer la s\u00E9ance"),
                 React.createElement("button", { onClick: restart, className: "px-4 py-3 rounded-lg uppercase flex items-center justify-center gap-2", style: { background: "transparent", border: `1px solid ${colors.border}`, color: colors.muted, fontFamily: displayFont, fontSize: 13 } },
                     React.createElement(RotateCcw, { size: 15 }))),
+            React.createElement("button", { type: "button", className: "mc-v12-btn", onClick: () => setShowSavedSessions(true) },
+                "Séances enregistrées · charges et répétitions"),
             React.createElement("div", { style: { color: colors.faint, fontSize: 11, textAlign: "center" } }, "\"Commencer \u00E0 suivre\" enregistre ce programme et ouvre le carnet de charge pour saisir tes poids et s\u00E9ries."))),
         mode === "track" && program && (React.createElement(React.Fragment, null,
             React.createElement("div", { className: "sticky top-0 z-20 rounded-lg mx-4 mt-3 px-3 py-2", style: { background: `${colors.surface}F2`, backdropFilter: "blur(8px)", border: `1px solid ${colors.border}` } },
@@ -8404,6 +8472,8 @@ function ProgramBuilder() {
                                     setShowLog(false);
                                 }, style: { fontFamily: dataFont, fontSize: 11, color: colors.accent, background: "transparent", border: "none" } }, "\u00E0 rattraper \u2192")),
                             d.status === "todo" && React.createElement("span", { style: { color: colors.faint, fontSize: 11, fontFamily: dataFont } }, "\u00E0 faire")))))))),
+            React.createElement("button", { type: "button", className: "mc-v12-btn mx-4 mt-3",
+                onClick: () => setShowSavedSessions(true) }, "Séances enregistrées · charges et répétitions"),
             !trackingDayReady ? React.createElement("div", { className: "px-4 py-10 text-center", style: { color: colors.muted } }, "Chargement…")
                 : needsSessionLocation ? React.createElement(React.Fragment, null,
                     lastSessionDuration !== null && React.createElement("div", { className: "mc-v12-card mx-4 mt-3", role: "status" },
@@ -8625,6 +8695,7 @@ function ProgramBuilder() {
                         React.createElement("div", { className: "mc-v12-muted", style: { fontSize: 10 } }, c.detail)),
                     React.createElement("span", { style: { fontSize: 16, color: c.ok ? '#27D89B' : '#FF8B7B' } }, c.ok ? '✓' : '!')))),
                 React.createElement("button", { onClick: () => setShowDiagnostics(false), className: "mc-v12-btn mt-4", style: { width: '100%' } }, "FERMER")))),
+        showSavedSessions && React.createElement(SavedSessionsPanel, { close: () => setShowSavedSessions(false) }),
         exerciseDetail?.referenceUrl && React.createElement(ReferenceExerciseDetail, { exercise: exerciseDetail, answers, close: () => setExerciseDetail(null) }),
         exerciseDetail && !exerciseDetail.referenceUrl && (React.createElement("div", { className: "mc-v12-modal", onClick: () => setExerciseDetail(null) },
             React.createElement("div", { className: "mc-v12-sheet", onClick: e => e.stopPropagation() },
