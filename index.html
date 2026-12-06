@@ -3970,32 +3970,119 @@ function ExerciseTargetCard({ exercise, previous, target, colors }) {
 }
 const EXERCISE_HISTORY_CATALOG = new Map(Object.values(POOL).flatMap(exercises => exercises.flatMap(ex =>
     [[withId(ex).id, ex], [slugify(ex.name), ex]])));
-function SavedSessionsPanel({ close }) {
-    const [sessions, setSessions] = useState(null);
+function collectBackupWorkoutRecords(bundle) {
+    const records = [];
+    const add = (session, dayIndex, meta = {}) => {
+        if (!session?.date || !Number.isFinite(Date.parse(session.date))) return;
+        const exercises = Object.fromEntries(Object.entries(session.exercises || {}).flatMap(([id, sets]) => {
+            const recorded = (Array.isArray(sets) ? sets : []).filter(isRecordedExerciseSet);
+            return recorded.length ? [[id, recorded]] : [];
+        }));
+        if (!Object.keys(exercises).length) return;
+        const date = meta.date || localDateKey(session.date);
+        records.push({ date, dayIndex, dayTitle: meta.dayTitle || bundle.customProgram.program[dayIndex]?.title ||
+            (dayIndex === "freestyle" ? "Séance libre" : "Séance de la sauvegarde"),
+            status: "completed", cycleStart: meta.cycleStart,
+            sessionId: meta.sessionId || `${date}:${dayIndex}:${session.date}`, session: { ...session, exercises } });
+    };
+    [bundle.sessionStore, bundle.statsSessionLog, bundle.trainingLog].forEach(log => {
+        for (const entry of Array.isArray(log) ? log : []) {
+            if (entry?.status === "completed" && entry.dayIndex != null)
+                add(entry.session || entry, entry.dayIndex, entry);
+        }
+    });
+    for (const [key, day] of Object.entries(bundle.sessions || {})) {
+        if (!/^\d+$/.test(key)) continue;
+        for (const session of [...(Array.isArray(day?.history) ? day.history : []), day?.previous])
+            add(session, Number(key));
+    }
+    (bundle.freestyleLog || []).forEach(session => add(session, "freestyle"));
+    return records;
+}
+async function recoverSavedWorkouts(bundle) {
+    const validation = validateImportBundle(bundle);
+    if (!validation.ok) throw new Error(validation.message);
+    const importedRecords = collectBackupWorkoutRecords(bundle);
+    if (!importedRecords.length) throw new Error("Cette sauvegarde ne contient aucune série enregistrée.");
+    await archiveProgramSessions();
+    const stored = await window.storage.get("session-store", false);
+    const records = stored?.value ? JSON.parse(stored.value) : [];
+    if (!Array.isArray(records)) throw new Error("L’historique actuel n’a pas pu être lu.");
+    const identity = entry => `${String(entry.dayIndex)}|${Date.parse(entry.session?.date)}`;
+    const byIdentity = new Map(records.filter(entry => entry?.session?.date).map(entry => [identity(entry), entry]));
+    const byProgramDay = new Map(records.filter(entry => entry?.status === "completed").map(entry => [sessionRecordKey(entry), entry]));
+    const changed = new Set();
+    for (const incoming of importedRecords) {
+        const key = identity(incoming);
+        const existing = byIdentity.get(key) || byProgramDay.get(sessionRecordKey(incoming));
+        if (!existing) {
+            records.push(incoming);
+            byIdentity.set(key, incoming);
+            byProgramDay.set(sessionRecordKey(incoming), incoming);
+            changed.add(incoming);
+            continue;
+        }
+        // A newer session already saved on this slot keeps its own data.
+        if (existing.session?.date && identity(existing) !== key) continue;
+        const exercises = existing.session?.exercises || {};
+        const recovered = Object.fromEntries(Object.entries(incoming.session.exercises).filter(([id]) =>
+            !Array.isArray(exercises[id]) || !exercises[id].some(isRecordedExerciseSet)));
+        if (!Object.keys(recovered).length) continue;
+        existing.session = { ...incoming.session, ...existing.session, exercises: { ...exercises, ...recovered },
+            exerciseMeta: { ...incoming.session.exerciseMeta, ...existing.session?.exerciseMeta } };
+        byIdentity.set(key, existing);
+        changed.add(existing);
+    }
+    if (changed.size && !(await window.storage.set("session-store", JSON.stringify(records), false)))
+        throw new Error("Impossible d’enregistrer les séances récupérées.");
+    return changed.size;
+}
+function SavedSessionsPanel({ close, onRecovered }) {
+    const [history, setHistory] = useState(null);
     const [limit, setLimit] = useState(10);
+    const [busy, setBusy] = useState(false);
+    const [message, setMessage] = useState("");
     useEffect(() => {
         let cancelled = false;
-        readExerciseSessions().then(history => {
-            if (cancelled) return;
-            setSessions(history.slice().reverse().flatMap(session => {
-                const exercises = Object.entries(session.exercises).flatMap(([id, sets]) => {
-                    const recorded = (Array.isArray(sets) ? sets : []).filter(isRecordedExerciseSet);
-                    if (!recorded.length) return [];
-                    const info = { ...EXERCISE_HISTORY_CATALOG.get(id), ...session.sessionExercises?.find(ex => ex.id === id),
-                        ...session.exerciseMeta?.[id] };
-                    return [{ id, name: info.name || id.replace(/-/g, " "), summary: formatExerciseHistorySets(info, recorded) }];
-                });
-                return exercises.length ? [{ ...session, exercises }] : [];
-            }));
-        }).catch(() => { if (!cancelled) setSessions([]); });
+        readExerciseSessions().then(sessions => { if (!cancelled) setHistory(sessions); })
+            .catch(() => { if (!cancelled) { setHistory([]); setMessage("Impossible de lire l’historique de cette installation."); } });
         return () => { cancelled = true; };
     }, []);
-    return React.createElement("div", { className: "mc-v12-modal mc-reference-modal", onClick: close },
+    const sessions = useMemo(() => history?.slice().reverse().flatMap(session => {
+        const exercises = Object.entries(session.exercises).flatMap(([id, sets]) => {
+            const recorded = (Array.isArray(sets) ? sets : []).filter(isRecordedExerciseSet);
+            if (!recorded.length) return [];
+            const info = { ...EXERCISE_HISTORY_CATALOG.get(id), ...session.sessionExercises?.find(ex => ex.id === id),
+                ...session.exerciseMeta?.[id] };
+            return [{ id, name: info.name || id.replace(/-/g, " "), summary: formatExerciseHistorySets(info, recorded) }];
+        });
+        return exercises.length ? [{ ...session, exercises }] : [];
+    }) ?? null, [history]);
+    async function importHistory(event) {
+        const file = event.target.files?.[0];
+        event.target.value = "";
+        if (!file || busy) return;
+        setBusy(true);
+        setMessage("");
+        try {
+            const count = await recoverSavedWorkouts(JSON.parse(await file.text()));
+            const refreshed = await readExerciseSessions();
+            setHistory(refreshed);
+            onRecovered(refreshed);
+            setMessage(count ? `${count} séance(s) ajoutée(s) ou complétée(s). Ton cycle actuel est conservé.`
+                : "Les séries de cette sauvegarde sont déjà présentes.");
+        } catch (error) {
+            setMessage(error instanceof SyntaxError ? "Ce fichier JSON ne peut pas être lu." : error.message);
+        } finally {
+            setBusy(false);
+        }
+    }
+    return React.createElement("div", { className: "mc-v12-modal mc-reference-modal", onClick: busy ? undefined : close },
         React.createElement("div", { className: "mc-v12-sheet mc-reference-sheet", role: "dialog", "aria-modal": true,
             "aria-labelledby": "saved-sessions-title", onClick: event => event.stopPropagation() },
             React.createElement("div", { className: "flex justify-between items-center gap-3 mb-4" },
                 React.createElement("h2", { id: "saved-sessions-title", className: "mc-section-title" }, "Séances enregistrées"),
-                React.createElement("button", { type: "button", className: "mc-v12-btn", "aria-label": "Fermer", onClick: close }, "Fermer")),
+                React.createElement("button", { type: "button", className: "mc-v12-btn", "aria-label": "Fermer", disabled: busy, onClick: close }, "Fermer")),
             sessions === null
                 ? React.createElement("p", { role: "status" }, "Chargement…")
                 : sessions.length === 0
@@ -4009,7 +4096,13 @@ function SavedSessionsPanel({ close }) {
                                     React.createElement("dt", null, exercise.name),
                                     React.createElement("dd", { className: "mc-v12-value mt-1" }, exercise.summary))))))),
             sessions?.length > limit && React.createElement("button", { type: "button", className: "mc-v12-btn mt-3",
-                onClick: () => setLimit(count => count + 10) }, "Afficher les séances précédentes")));
+                onClick: () => setLimit(count => count + 10) }, "Afficher les séances précédentes"),
+            React.createElement("div", { className: "mc-v12-card mt-4" },
+                React.createElement("label", { htmlFor: "recover-workouts-file", className: "block mb-2 font-semibold" }, "Récupérer des séances depuis une sauvegarde"),
+                React.createElement("p", { className: "mc-v12-muted mb-2" }, "Choisis ton fichier de sauvegarde JSON. Tes séries sont ajoutées à l’historique et ton programme actuel est conservé."),
+                React.createElement("input", { id: "recover-workouts-file", type: "file", accept: ".json,application/json",
+                    disabled: busy, onChange: importHistory, className: "block w-full text-sm" }),
+                (busy || message) && React.createElement("p", { className: "mt-2", role: "status" }, busy ? "Récupération en cours…" : message))));
 }
 function getSetTarget(ex, previousSets, rpe, maintain, count = parseSetCount(ex.target)) {
     const validSets = previousSets.filter((set) => Number.isFinite(Number(set?.reps)) && Number(set.reps) > 0 &&
@@ -8695,7 +8788,7 @@ function ProgramBuilder() {
                         React.createElement("div", { className: "mc-v12-muted", style: { fontSize: 10 } }, c.detail)),
                     React.createElement("span", { style: { fontSize: 16, color: c.ok ? '#27D89B' : '#FF8B7B' } }, c.ok ? '✓' : '!')))),
                 React.createElement("button", { onClick: () => setShowDiagnostics(false), className: "mc-v12-btn mt-4", style: { width: '100%' } }, "FERMER")))),
-        showSavedSessions && React.createElement(SavedSessionsPanel, { close: () => setShowSavedSessions(false) }),
+        showSavedSessions && React.createElement(SavedSessionsPanel, { close: () => setShowSavedSessions(false), onRecovered: setExerciseSessions }),
         exerciseDetail?.referenceUrl && React.createElement(ReferenceExerciseDetail, { exercise: exerciseDetail, answers, close: () => setExerciseDetail(null) }),
         exerciseDetail && !exerciseDetail.referenceUrl && (React.createElement("div", { className: "mc-v12-modal", onClick: () => setExerciseDetail(null) },
             React.createElement("div", { className: "mc-v12-sheet", onClick: e => e.stopPropagation() },
