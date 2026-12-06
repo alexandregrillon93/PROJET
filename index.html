@@ -3840,11 +3840,12 @@ function parseRepRange(target) {
 }
 const COMPOUND_CATEGORIES = ["Jambes", "Ischios/Fessiers", "Dos", "Pectoraux"];
 function sessionRecordKey(entry) {
-    return `${entry.date}|${String(entry.dayIndex)}|${entry.cycleStart || ""}`;
+    return `${entry.date}|${String(entry.dayIndex)}|${entry.cycleStart || ""}|${entry.recoveredSessionId || ""}`;
 }
 function isSessionInProgramCycle(entry, startDate) {
     if (!startDate) return true;
     if (entry.cycleStart) return +new Date(entry.cycleStart) === +new Date(startDate);
+    if (entry.recoveredSessionId) return false;
     if (entry.session?.date) return +new Date(entry.session.date) >= +new Date(startDate);
     return entry.date >= localDateKey(startDate);
 }
@@ -3932,20 +3933,26 @@ function isRecordedExerciseSet(set) {
     return !!set && (!set.coachPrefilled || set.done) && Number.isFinite(Number(set.reps)) && Number(set.reps) > 0;
 }
 function getExerciseHistory(sessions, ex) {
+    const name = slugify(ex.name || "");
+    const catalogMatch = EXERCISE_IDENTITY_BY_NAME.get(name);
+    const sameCatalogExercise = catalogMatch?.signatures.size === 1;
+    const alternateIds = sameCatalogExercise ? catalogMatch.ids : [];
+    const canonicalIds = new Set([ex.id, name, name && withId(ex).id, ...alternateIds].filter(Boolean).map(slugify));
     return sessions.flatMap((session) => {
         const byId = session.exercises || {};
-        const name = slugify(ex.name || "");
-        let sets = byId[ex.id];
-        if (!sets && name) {
+        const recorded = sets => (Array.isArray(sets) ? sets : []).filter(isRecordedExerciseSet);
+        let performed = recorded(byId[ex.id]);
+        if (!performed.length && name) {
             const oldId = Object.keys(byId).find(id => {
+                if (!recorded(byId[id]).length) return false;
                 const info = session.exerciseMeta?.[id] || session.sessionExercises?.find(item => item.id === id);
-                return info?.name
-                    ? slugify(info.name) === name && (!info.category || info.category === ex.category)
-                    : id === name;
+                if (typeof info?.isTime === "boolean" && info.isTime !== !!ex.isTime) return false;
+                if (info?.implement && ex.implement && info.implement !== ex.implement) return false;
+                if (!info?.name) return canonicalIds.has(slugify(id));
+                return slugify(info.name) === name && (!info.category || info.category === ex.category || sameCatalogExercise);
             });
-            sets = byId[oldId];
+            performed = recorded(byId[oldId]);
         }
-        const performed = (Array.isArray(sets) ? sets : []).filter(isRecordedExerciseSet);
         return performed.length ? [{ ...session, exercises: { [ex.id]: performed } }] : [];
     });
 }
@@ -3961,17 +3968,28 @@ function formatExerciseHistorySets(ex, sets) {
         return isBodyweightExercise(ex) || set.weight == null || set.weight === "" ? result : `${set.weight} kg × ${result}`;
     }).join(" / ");
 }
-function ExerciseTargetCard({ exercise, previous, target, colors }) {
+function ExerciseTargetCard({ exercise, previous, date, target, colors }) {
     if (!target && !previous.length) return null;
     return React.createElement("div", { className: "rounded px-2 py-2 mb-2", style: { background: `${colors.good}1a`, border: `1px solid ${colors.good}`, fontSize: 11 } },
-        React.createElement("div", { style: { color: colors.muted } }, `Dernière fois · ${formatExerciseHistorySets(exercise, previous)}`),
+        React.createElement("div", { style: { color: colors.muted } },
+            `Dernière fois${date ? ` (${new Date(date).toLocaleDateString("fr-FR")})` : ""} · ${formatExerciseHistorySets(exercise, previous)}`),
         target && React.createElement("strong", null, `Cible par série · ${formatExerciseHistorySets(exercise, target.sets)}`),
         target && React.createElement("div", { style: { color: colors.good, marginTop: 3 } }, target.label));
 }
 const EXERCISE_HISTORY_CATALOG = new Map(Object.values(POOL).flatMap(exercises => exercises.flatMap(ex =>
     [[withId(ex).id, ex], [slugify(ex.name), ex]])));
+const EXERCISE_IDENTITY_BY_NAME = new Map();
+for (const exercise of Object.values(POOL).flat()) {
+    const name = slugify(exercise.name);
+    const identity = EXERCISE_IDENTITY_BY_NAME.get(name) || { ids: [], signatures: new Set() };
+    identity.ids.push(withId(exercise).id);
+    identity.signatures.add(JSON.stringify([exercise.equip, exercise.implement, !!exercise.isTime]));
+    EXERCISE_IDENTITY_BY_NAME.set(name, identity);
+}
 function collectBackupWorkoutRecords(bundle) {
     const records = [];
+    const backupExercisesById = new Map(bundle.customProgram.program.flatMap(day => day.exercises)
+        .filter(ex => ex?.id && ex.name).map(ex => [ex.id, ex]));
     const add = (session, dayIndex, meta = {}) => {
         if (!session?.date || !Number.isFinite(Date.parse(session.date))) return;
         const exercises = Object.fromEntries(Object.entries(session.exercises || {}).flatMap(([id, sets]) => {
@@ -3980,10 +3998,16 @@ function collectBackupWorkoutRecords(bundle) {
         }));
         if (!Object.keys(exercises).length) return;
         const date = meta.date || localDateKey(session.date);
+        const exerciseMeta = { ...session.exerciseMeta };
+        for (const id of Object.keys(exercises)) {
+            const fromProgram = backupExercisesById.get(id);
+            if (fromProgram) exerciseMeta[id] = { ...fromProgram, ...exerciseMeta[id] };
+        }
         records.push({ date, dayIndex, dayTitle: meta.dayTitle || bundle.customProgram.program[dayIndex]?.title ||
             (dayIndex === "freestyle" ? "Séance libre" : "Séance de la sauvegarde"),
-            status: "completed", cycleStart: meta.cycleStart,
-            sessionId: meta.sessionId || `${date}:${dayIndex}:${session.date}`, session: { ...session, exercises } });
+            status: "completed", cycleStart: meta.cycleStart ||
+                (bundle.customProgram.date && +new Date(session.date) >= +new Date(bundle.customProgram.date) ? bundle.customProgram.date : undefined),
+            sessionId: meta.sessionId || `${date}:${dayIndex}:${session.date}`, session: { ...session, exercises, exerciseMeta } });
     };
     [bundle.sessionStore, bundle.statsSessionLog, bundle.trainingLog].forEach(log => {
         for (const entry of Array.isArray(log) ? log : []) {
@@ -4010,20 +4034,17 @@ async function recoverSavedWorkouts(bundle) {
     if (!Array.isArray(records)) throw new Error("L’historique actuel n’a pas pu être lu.");
     const identity = entry => `${String(entry.dayIndex)}|${Date.parse(entry.session?.date)}`;
     const byIdentity = new Map(records.filter(entry => entry?.session?.date).map(entry => [identity(entry), entry]));
-    const byProgramDay = new Map(records.filter(entry => entry?.status === "completed").map(entry => [sessionRecordKey(entry), entry]));
     const changed = new Set();
     for (const incoming of importedRecords) {
         const key = identity(incoming);
-        const existing = byIdentity.get(key) || byProgramDay.get(sessionRecordKey(incoming));
+        const existing = byIdentity.get(key);
         if (!existing) {
+            incoming.recoveredSessionId = key;
             records.push(incoming);
             byIdentity.set(key, incoming);
-            byProgramDay.set(sessionRecordKey(incoming), incoming);
             changed.add(incoming);
             continue;
         }
-        // A newer session already saved on this slot keeps its own data.
-        if (existing.session?.date && identity(existing) !== key) continue;
         const exercises = existing.session?.exercises || {};
         const recovered = Object.fromEntries(Object.entries(incoming.session.exercises).filter(([id]) =>
             !Array.isArray(exercises[id]) || !exercises[id].some(isRecordedExerciseSet)));
@@ -5480,7 +5501,7 @@ function ProgramBuilder() {
                         if (!date) continue;
                         const recovered = { date: localDateKey(date), dateObj: date, dayIndex: i, dayTitle: program[i]?.title || `Séance ${i + 1}`, status: "completed", session: sess, exercises: sess.exercises || {}, exerciseMeta: sess.exerciseMeta || {} };
                         const existingIndex = canonical.findIndex(x => String(x.dayIndex) === String(i) &&
-                            (+new Date(x.session?.date) === +date || (!x.cycleStart && x.dateKey === recovered.date)));
+                            (+new Date(x.session?.date) === +date || (!x.cycleStart && !x.recoveredSessionId && x.dateKey === recovered.date)));
                         if (existingIndex < 0) {
                             canonical.push(recovered);
                         } else {
@@ -5499,7 +5520,8 @@ function ProgramBuilder() {
             // that represent the same day and slot in the same cycle.
             try {
                 await window.storage.set("session-store", JSON.stringify(canonical.map(e => ({
-                    date: e.dateKey, dayIndex: e.dayIndex, dayTitle: e.dayTitle || "", status: "completed", cycleStart: e.cycleStart,
+                    date: e.dateKey, dayIndex: e.dayIndex, dayTitle: e.dayTitle || "", status: "completed",
+                    cycleStart: e.cycleStart, recoveredSessionId: e.recoveredSessionId,
                     sessionId: e.sessionId || `${e.dateKey}:${e.dayIndex}:${e.session?.date || e.dateKey}`,
                     session: e.session, updatedAt: new Date().toISOString()
                 }))), false);
@@ -7665,7 +7687,7 @@ function ProgramBuilder() {
                             ex.rest,
                             "s")),
                     React.createElement("div", { style: { color: colors.muted, fontSize: 12, fontStyle: "italic", marginBottom: 10 } }, ex.cue),
-                    React.createElement(ExerciseTargetCard, { exercise: ex, previous: prevSets, target: suggestion, colors }),
+                    React.createElement(ExerciseTargetCard, { exercise: ex, previous: prevSets, date: history.at(-1)?.date, target: suggestion, colors }),
                     history.length > 0 && React.createElement("details", { className: "mb-2", style: { fontFamily: dataFont, fontSize: 11, color: colors.muted } },
                         React.createElement("summary", { style: { cursor: "pointer", color: colors.accent } }, "Historique de l’exercice"),
                         history.slice().reverse().map((session) => React.createElement("div", { key: session.date },
@@ -8653,7 +8675,7 @@ function ProgramBuilder() {
                                         normalizeSubgroup(alt.subgroup) === normalizeSubgroup(ex.subgroup) ? " · même partie ✓" : "")))),
                                 getSwapAlternatives(scheduledProgram, answers, selectedDayIndex, programExerciseIndex).length === 0 && (React.createElement("div", { style: { color: colors.faint, fontSize: 12 } }, "Aucune autre alternative disponible avec ton mat\u00E9riel.")))),
                             React.createElement("div", { style: { color: colors.muted, fontSize: 12, fontStyle: "italic", marginBottom: 10 } }, ex.cue),
-                            React.createElement(ExerciseTargetCard, { exercise: ex, previous: prevSets, target: getGuidedSetTarget(ex), colors }),
+                            React.createElement(ExerciseTargetCard, { exercise: ex, previous: prevSets, date: history.at(-1)?.date, target: getGuidedSetTarget(ex), colors }),
                             history.length > 0 && (React.createElement("div", { className: "flex items-center gap-2 mb-2", style: { height: 26 } },
                                 series.length >= 2 && React.createElement(Fragment, null,
                                     React.createElement(TrendingUp, { size: 12, color: colors.good }),
