@@ -2717,7 +2717,8 @@ function getCycleVolumeAdjustment(program, answers, week, start, entries) {
     const recent = new Map();
     (entries || []).forEach(entry => {
         const session = entry?.session;
-        if (entry?.status !== "completed" || !session || String(entry.dayIndex) === "freestyle") return;
+        if (entry?.status !== "completed" || !session || String(entry.dayIndex) === "freestyle" ||
+            !isSessionInProgramCycle(entry, start)) return;
         const date = new Date(session.date || entry.date);
         if (!Number.isFinite(+date) || date < earliest || date >= cutoff || date < new Date(start)) return;
         recent.set(`${localDateKey(date)}|${entry.dayIndex}`, { session, date });
@@ -3709,6 +3710,57 @@ function parseRepRange(target) {
     return { min: 8, max: 12 };
 }
 const COMPOUND_CATEGORIES = ["Jambes", "Ischios/Fessiers", "Dos", "Pectoraux"];
+function sessionRecordKey(entry) {
+    return `${entry.date}|${String(entry.dayIndex)}|${entry.cycleStart || ""}`;
+}
+function isSessionInProgramCycle(entry, startDate) {
+    if (!startDate) return true;
+    if (entry.cycleStart) return +new Date(entry.cycleStart) === +new Date(startDate);
+    if (entry.session?.date) return +new Date(entry.session.date) >= +new Date(startDate);
+    return entry.date >= localDateKey(startDate);
+}
+async function archiveProgramSessions({ keepDraft = false } = {}) {
+    const read = async key => {
+        const result = await window.storage.get(key, false);
+        return result?.value ? JSON.parse(result.value) : null;
+    };
+    const keys = (await window.storage.list("custom-session:"))?.keys || [];
+    const [training, journal, canonical, ...days] = await Promise.all([
+        "training-log", "stats-session-log", "session-store", ...keys,
+    ].map(read));
+    if (keepDraft && days.some(day => {
+        const current = day?.current;
+        const date = current?.date || current?.timerStartedAt || current?.updatedAt;
+        return date && isDateInCurrentWeek(date) && (current.timerStartedAt ||
+            Object.values(current.exercises || {}).some(sets =>
+                Array.isArray(sets) && sets.some(set => set?.done || set?.weight || set?.reps)));
+    })) return false;
+    const archived = new Map();
+    const knownSessions = new Set();
+    for (const log of [training, journal, canonical]) {
+        for (const entry of Array.isArray(log) ? log : []) {
+            if (entry?.status !== "completed" || !entry.session?.date) continue;
+            archived.set(sessionRecordKey(entry), entry);
+            knownSessions.add(`${entry.dayIndex}|${+new Date(entry.session.date)}`);
+        }
+    }
+    days.forEach((day, index) => {
+        const dayIndex = Number(keys[index].split(":").at(-1));
+        if (!Number.isInteger(dayIndex) || dayIndex < 0) return;
+        for (const session of [...(Array.isArray(day?.history) ? day.history : []), day?.previous]) {
+            if (!session?.date || !session.exercises || !Number.isFinite(+new Date(session.date))) continue;
+            const date = localDateKey(session.date);
+            const entry = { date, dayIndex, status: "completed", session,
+                sessionId: `${date}:${dayIndex}:${session.date}` };
+            const key = sessionRecordKey(entry);
+            if (!knownSessions.has(`${dayIndex}|${+new Date(session.date)}`) && !archived.has(key))
+                archived.set(key, entry);
+        }
+    });
+    if (archived.size && !(await window.storage.set("session-store", JSON.stringify([...archived.values()]), false)))
+        throw new Error("Impossible de conserver l’historique des séances.");
+    return true;
+}
 async function readExerciseSessions() {
     const read = async (key) => {
         try {
@@ -3723,22 +3775,23 @@ async function readExerciseSessions() {
         "training-log", "stats-session-log", "session-store", "freestyle-log",
         ...(dayKeys?.keys || []),
     ].map(read));
-    const byDate = new Map();
-    const add = (session) => {
+    const sessions = new Map();
+    const add = (session, dayIndex) => {
         const timestamp = Date.parse(session?.date);
         if (Number.isFinite(timestamp) && session.exercises)
-            byDate.set(timestamp, session);
+            sessions.set(`${timestamp}|${String(dayIndex)}`, session);
     };
     const list = (value) => Array.isArray(value) ? value : [];
-    days.forEach((day) => {
-        add(day?.previous);
-        list(day?.history).forEach(add);
+    days.forEach((day, index) => {
+        const dayIndex = dayKeys.keys[index].split(":").at(-1);
+        add(day?.previous, dayIndex);
+        list(day?.history).forEach(session => add(session, dayIndex));
     });
     [training, journal, store].forEach((log) => list(log).forEach((entry) => {
-        if (entry?.status === "completed") add(entry.session);
+        if (entry?.status === "completed") add(entry.session, entry.dayIndex);
     }));
-    list(freestyle).forEach(add);
-    return [...byDate.entries()].sort(([a], [b]) => a - b).map(([, session]) => session);
+    list(freestyle).forEach(session => add(session, "freestyle"));
+    return [...sessions.values()].sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
 }
 function getExerciseHistory(sessions, ex) {
     return sessions.flatMap((session) => {
@@ -3906,9 +3959,11 @@ function isDateInCurrentWeek(value) {
     const { monday, sunday } = currentWeekRange();
     return dateKey >= localDateKey(monday) && dateKey <= localDateKey(sunday);
 }
-function resetStaleCurrentSession(sessionData) {
+function resetStaleCurrentSession(sessionData, programStartDate) {
     const current = sessionData?.current;
-    const currentSessionDate = current?.date || current?.timerStartedAt;
+    const currentSessionDate = current?.date || current?.timerStartedAt || current?.updatedAt;
+    if (programStartDate && currentSessionDate && +new Date(currentSessionDate) < +new Date(programStartDate))
+        return { ...sessionData, current: { date: null, exercises: {} } };
     if (!currentSessionDate || isDateInCurrentWeek(currentSessionDate)) return sessionData;
     return { ...sessionData, current: { date: null, exercises: {} } };
 }
@@ -3922,13 +3977,13 @@ function cycleWeekRange(startDateIso, weekIndex = 1) {
     end.setHours(23, 59, 59, 999);
     return { monday: start, sunday: end };
 }
-function weeklyProgramStatus(program, trainingLog) {
+function weeklyProgramStatus(program, trainingLog, programStartDate) {
     const { monday, sunday } = currentWeekRange();
     const mondayKey = localDateKey(monday);
     const sundayKey = localDateKey(sunday);
     return program.map((day, i) => {
         const entries = trainingLog.filter((e) => {
-            if (String(e.dayIndex) !== String(i))
+            if (String(e.dayIndex) !== String(i) || !isSessionInProgramCycle(e, programStartDate))
                 return false;
             const rawDate = String(e.date || e.session?.date || "");
             if (!rawDate)
@@ -3947,9 +4002,9 @@ function weeklyProgramStatus(program, trainingLog) {
         return { title: day.title, status, dayIndex: i };
     });
 }
-function getProgramAdherence(program, trainingLog) {
+function getProgramAdherence(program, trainingLog, programStartDate) {
     if (!program?.length) return 0;
-    const completedDays = weeklyProgramStatus(program, trainingLog || []).filter((day) => day.status === "done").length;
+    const completedDays = weeklyProgramStatus(program, trainingLog || [], programStartDate).filter((day) => day.status === "done").length;
     return Math.round((completedDays / program.length) * 100);
 }
 function buildAppDiagnostic({ program, answers, nutritionProfile, dashboardData, advancedSettings, voiceNotes, programStartDate, todayRecovery }) {
@@ -4490,6 +4545,9 @@ function ProgramBuilder() {
     const [exerciseDetail, setExerciseDetail] = useState(null);
     const [mealVariants, setMealVariants] = useState({});
     const [advancedSettings, setAdvancedSettings] = useState({ theme: "dark", units: "kg", voiceNotes: true, widget: true, notifications: true, compact: false });
+    const [advancedSettingsReady, setAdvancedSettingsReady] = useState(false);
+    const [cycleNotice, setCycleNotice] = useState(null);
+    const cycleTransition = useRef(false);
     const [voiceRecording, setVoiceRecording] = useState(false);
     const [voiceNotes, setVoiceNotes] = useState([]);
     const voiceRecorderRef = useRef(null);
@@ -4520,6 +4578,7 @@ function ProgramBuilder() {
                     setVoiceNotes(JSON.parse(vn.value));
             }
             catch (_) { }
+            finally { setAdvancedSettingsReady(true); }
         })();
     }, []);
     useEffect(() => {
@@ -4576,7 +4635,7 @@ function ProgramBuilder() {
         updateAdvanced({ notifications: next });
     }
     async function confirmRestart() {
-        const ok = window.confirm("Recommencer le programme à zéro ? Le programme ET l’historique des séances seront remis à zéro. Tes données nutrition et tes pesées resteront conservées.");
+        const ok = window.confirm("Créer un nouveau programme en semaine 1 ? Tes séances terminées, charges et répétitions resteront enregistrées.");
         if (ok)
             await restart();
     }
@@ -4703,8 +4762,25 @@ function ProgramBuilder() {
         return () => clearTimeout(timer);
     }, []);
     useEffect(() => {
-        if (program && answers && Object.keys(answers).length && ["result", "home", "track", "dashboard"].includes(mode)) persistProgramSnapshot(program, answers).catch(() => {});
-    }, [program, mode]);
+        if (!cycleTransition.current && program && answers && Object.keys(answers).length &&
+            ["result", "home", "track", "dashboard"].includes(mode)) persistProgramSnapshot(program, answers).catch(() => {});
+    }, [program, mode, programStartDate]);
+    useEffect(() => {
+        if (mode !== "home" || !program || !advancedSettingsReady || advancedSettings.autoCycle === false) return;
+        let cancelled = false;
+        const check = () => {
+            if (document.visibilityState !== "hidden" && weekNumber(programStartDate) > CYCLE_WEEKS)
+                startNewProgramCycle(program, answers, { automatic: true, canStart: () => !cancelled });
+        };
+        check();
+        document.addEventListener("visibilitychange", check);
+        const timer = setInterval(check, 60000);
+        return () => {
+            cancelled = true;
+            clearInterval(timer);
+            document.removeEventListener("visibilitychange", check);
+        };
+    }, [mode, program, programStartDate, answers, advancedSettingsReady, advancedSettings.autoCycle]);
     useEffect(() => {
         if (!program || !mode || ["init", "intro", "quiz"].includes(mode)) return;
         try { window.storage?.set("last-app-mode", mode, false); } catch (_) {}
@@ -4781,7 +4857,7 @@ function ProgramBuilder() {
         }
     }
     async function resumeProgram() {
-        if (!program) return;
+        if (!program || cycleTransition.current) return;
         let bestIndex = null;
         let bestTime = -1;
         let latestLog = trainingLog;
@@ -4800,13 +4876,14 @@ function ProgramBuilder() {
                     (sets || []).some(set => String(set?.weight ?? "").trim() !== "" || String(set?.reps ?? "").trim() !== "")
                 );
                 const hasStartedSession = !!current?.date || hasInputs;
-                if (!hasStartedSession || !isDateInCurrentWeek(current?.date)) continue;
+                if (!hasStartedSession || !isDateInCurrentWeek(current?.date) ||
+                    (programStartDate && +new Date(current.date) < +new Date(programStartDate))) continue;
                 const t = current?.updatedAt ? new Date(current.updatedAt).getTime() : new Date(current?.date || 0).getTime();
                 if (Number.isFinite(t) && t > bestTime) { bestTime = t; bestIndex = i; }
             }
         } catch (e) { /* fall back to first day */ }
         if (bestIndex == null) {
-            const nextDay = weeklyProgramStatus(program, latestLog).find(day => day.status !== "done");
+            const nextDay = weeklyProgramStatus(program, latestLog, programStartDate).find(day => day.status !== "done");
             bestIndex = nextDay?.dayIndex ?? 0;
         }
         setSelectedDayIndex(bestIndex);
@@ -4959,7 +5036,7 @@ function ProgramBuilder() {
                 }
                 const exerciseMeta = {};
                 freestyleExercises.forEach((ex) => { exerciseMeta[ex.id] = { name: ex.name, category: ex.category, portion: ex.portion || classifyPortion(ex.category, ex.subgroup || "", ex.name || "") || null, isTime: !!ex.isTime, isBodyweight: isBodyweightExercise(ex) }; });
-                const nextLog = [...log, { ...finished, exerciseMeta, kcal, minutes }].slice(-30);
+                const nextLog = [...(Array.isArray(log) ? log : []), { ...finished, exerciseMeta, kcal, minutes }];
                 await window.storage.set("freestyle-log", JSON.stringify(nextLog), false);
             }
         }
@@ -5050,7 +5127,7 @@ function ProgramBuilder() {
             [...sessionStore, ...trainLog, ...statsJournal].forEach(item => {
                 if (!item || item.status !== "completed") return;
                 const dateKey = String(item.date || localDateKey(item.session?.date || new Date()));
-                const key = `${dateKey}|${String(item.dayIndex)}`;
+                const key = sessionRecordKey({ ...item, date: dateKey });
                 const previous = canonicalByKey.get(key);
                 if (!previous) { canonicalByKey.set(key, item); return; }
                 const a = sessionQuality(previous), b = sessionQuality(item);
@@ -5081,18 +5158,13 @@ function ProgramBuilder() {
             // Build one canonical list of completed sessions. If an old log entry does not
             // contain its session payload, recover it from custom-session history without duplicating it.
             const canonical = [];
-            const canonicalKeys = new Set();
             for (const entry of completedEntries) {
                 // The log date is the user's local validation day. Prefer it over
                 // the session timestamp, which can cross a timezone boundary.
                 const date = validDate(entry.date ? `${entry.date}T12:00:00` : entry.session?.date);
                 if (!date) continue;
-                const dayIndex = entry.dayIndex;
-                const key = `${localDateKey(date)}|${dayIndex}`;
-                const existingIndex = canonical.findIndex(x => `${x.dateKey}|${x.dayIndex}` === key);
-                const item = { ...entry, dateObj: date, dateKey: localDateKey(date), exercises: entry.session?.exercises || {}, exerciseMeta: entry.session?.exerciseMeta || {} };
-                if (existingIndex >= 0) canonical[existingIndex] = item;
-                else { canonicalKeys.add(key); canonical.push(item); }
+                canonical.push({ ...entry, dateObj: date, dateKey: localDateKey(date),
+                    exercises: entry.session?.exercises || {}, exerciseMeta: entry.session?.exerciseMeta || {} });
             }
 
             // Recover legacy completed sessions from custom-session histories.
@@ -5105,17 +5177,17 @@ function ProgramBuilder() {
                     for (const sess of (saved?.history || [])) {
                         const date = validDate(sess?.date);
                         if (!date) continue;
-                        const key = `${localDateKey(date)}|${i}`;
                         const recovered = { date: localDateKey(date), dateObj: date, dayIndex: i, dayTitle: program[i]?.title || `Séance ${i + 1}`, status: "completed", session: sess, exercises: sess.exercises || {}, exerciseMeta: sess.exerciseMeta || {} };
-                        const existingIndex = canonical.findIndex(x => `${x.dateKey}|${x.dayIndex}` === key);
+                        const existingIndex = canonical.findIndex(x => String(x.dayIndex) === String(i) &&
+                            (+new Date(x.session?.date) === +date || (!x.cycleStart && x.dateKey === recovered.date)));
                         if (existingIndex < 0) {
-                            canonicalKeys.add(key);
                             canonical.push(recovered);
                         } else {
                             const existing = canonical[existingIndex];
                             const existingSets = Object.values(existing.exercises || {}).reduce((n, rows) => n + (Array.isArray(rows) ? rows.length : 0), 0);
                             const recoveredSets = Object.values(recovered.exercises || {}).reduce((n, rows) => n + (Array.isArray(rows) ? rows.length : 0), 0);
-                            if (recoveredSets > existingSets || !existing.session) canonical[existingIndex] = recovered;
+                            if (recoveredSets > existingSets || !existing.session)
+                                canonical[existingIndex] = { ...recovered, cycleStart: existing.cycleStart };
                         }
                     }
                 }
@@ -5123,10 +5195,10 @@ function ProgramBuilder() {
             canonical.sort((a,b) => a.dateObj - b.dateObj);
             // Migrate/repair all legacy sources into the canonical store. This is
             // idempotent and never deletes workout data; it only deduplicates records
-            // that represent the exact same local day + program day.
+            // that represent the same day and slot in the same cycle.
             try {
                 await window.storage.set("session-store", JSON.stringify(canonical.map(e => ({
-                    date: e.dateKey, dayIndex: e.dayIndex, dayTitle: e.dayTitle || "", status: "completed",
+                    date: e.dateKey, dayIndex: e.dayIndex, dayTitle: e.dayTitle || "", status: "completed", cycleStart: e.cycleStart,
                     sessionId: e.sessionId || `${e.dateKey}:${e.dayIndex}:${e.session?.date || e.dateKey}`,
                     session: e.session, updatedAt: new Date().toISOString()
                 }))), false);
@@ -5135,7 +5207,8 @@ function ProgramBuilder() {
             const weekEntries = canonical.filter(e => e.dateKey >= mondayKey && e.dateKey <= sundayKey);
             const previousEntries = canonical.filter(e => e.dateKey >= previousMondayKey && e.dateKey <= previousSundayKey);
             const plannedDaySet = new Set((program || []).map((_, i) => String(i)));
-            const completedProgramDays = new Set(weekEntries.filter(e => plannedDaySet.has(String(e.dayIndex))).map(e => String(e.dayIndex)));
+            const completedProgramDays = new Set(weekEntries.filter(e => plannedDaySet.has(String(e.dayIndex)) &&
+                isSessionInProgramCycle(e, programAnchor)).map(e => String(e.dayIndex)));
             const previousProgramDays = new Set(previousEntries.filter(e => plannedDaySet.has(String(e.dayIndex))).map(e => String(e.dayIndex)));
             const freestyleSessionsThisWeek = weekEntries.filter(e => String(e.dayIndex) === "freestyle").length;
             const totalSessionsThisWeek = weekEntries.length;
@@ -5238,9 +5311,10 @@ function ProgramBuilder() {
             canonical.forEach(entry => {
                 // Isolate each session: a single malformed entry must not blank out the whole dashboard.
                 try {
-                    const inWeek = entry.dateKey >= mondayKey && entry.dateKey <= sundayKey;
+                    const belongsToCycle = isSessionInProgramCycle(entry, programAnchor);
+                    const inWeek = belongsToCycle && entry.dateKey >= mondayKey && entry.dateKey <= sundayKey;
                     const inPreviousWeek = entry.dateKey >= previousMondayKey && entry.dateKey <= previousSundayKey;
-                    const inCycle = entry.dateKey >= cycleStartKey && entry.dateKey <= cycleEndKey;
+                    const inCycle = belongsToCycle && entry.dateKey >= cycleStartKey && entry.dateKey <= cycleEndKey;
                     if (inWeek || inPreviousWeek || inCycle) ingestSession(entry, inWeek, inPreviousWeek, inCycle);
                     else {
                         Object.entries(entry.exercises || {}).forEach(([exId, sets]) => {
@@ -5544,7 +5618,7 @@ function ProgramBuilder() {
                 setMode("home");
                 return;
             }
-            const confirmed = window.confirm("Appliquer ce nouveau profil ? Cela créera un nouveau programme et remettra à zéro l’historique des séances. Tes données nutrition et tes pesées resteront conservées.");
+            const confirmed = window.confirm("Appliquer ce nouveau profil et repartir en semaine 1 ? Tes séances terminées, charges et répétitions resteront enregistrées.");
             if (!confirmed) {
                 setAnswers(originalAnswers);
                 originalAnswersRef.current = null;
@@ -5553,27 +5627,40 @@ function ProgramBuilder() {
                 return;
             }
         }
-        const generatedProgram = generateProgram(nextAnswers);
-        const cycleStart = new Date().toISOString();
-        await startNewProgramCycle();
-        setProgram(generatedProgram);
-        setProgramStartDate(cycleStart);
-        await persistProgramSnapshot(generatedProgram, nextAnswers, cycleStart);
+        if (!(await startNewProgramCycle(generateProgram(nextAnswers), nextAnswers))) {
+            if (editingExistingProgram && originalAnswersRef.current) {
+                setAnswers(originalAnswersRef.current);
+                setMode("home");
+            }
+            return;
+        }
         originalAnswersRef.current = null;
         setEditingExistingProgram(false);
         setMode("result");
     }
-    async function startNewProgramCycle() {
+    async function startNewProgramCycle(nextProgram, nextAnswers, { automatic = false, canStart = () => true } = {}) {
+        if (cycleTransition.current) return false;
+        cycleTransition.current = true;
         try {
-            const keys = await window.storage?.list("custom-session:");
-            for (const key of (keys?.keys || [])) await window.storage.delete(key);
-            await window.storage?.set("stats-session-log", "[]", false);
-            await window.storage?.set("session-store", "[]", false);
+            if (!(await archiveProgramSessions({ keepDraft: automatic }))) return false;
+            if (!canStart()) return false;
+            const cycleStart = new Date().toISOString();
+            if (!(await persistProgramSnapshot(nextProgram, nextAnswers, cycleStart)))
+                throw new Error("Impossible d’enregistrer le nouveau cycle.");
+            setDayData({ previous: null, history: [], current: { date: null, exercises: {} } });
+            setSelectedDayIndex(0);
+            setProgram(nextProgram);
+            setProgramStartDate(cycleStart);
+            setCycleNotice("Nouveau cycle · semaine 1. Tes charges et répétitions sont conservées.");
+            return true;
         } catch (_) {
-            // Best effort: the new cycle still gets its own start date.
+            const message = "Impossible d’enregistrer le nouveau cycle. Les séances existantes sont conservées.";
+            setCycleNotice(message);
+            if (!automatic && !program) window.alert(message);
+            return false;
+        } finally {
+            cycleTransition.current = false;
         }
-        setDayData({ previous: null, history: [], current: { date: null, exercises: {} } });
-        setTrainingLog(prev => (Array.isArray(prev) ? prev : []));
     }
     function goBack() {
         if (stepIndex > 0)
@@ -5582,16 +5669,17 @@ function ProgramBuilder() {
     async function persistProgramSnapshot(prog, answersToSave = answers, startDateOverride = null) {
         try {
             if (!window.storage)
-                return;
+                return false;
             let startDate = startDateOverride || programStartDate || new Date().toISOString();
             const snapshot = { answers: answersToSave, program: prog, date: startDate, cycleWeeks: CYCLE_WEEKS,
                 coverageRevision: COVERAGE_REVISION, lastUpdated: new Date().toISOString() };
             const serialized = JSON.stringify(snapshot);
-            await window.storage.set("custom-program", serialized, false);
+            if (!(await window.storage.set("custom-program", serialized, false))) return false;
             try { window.localStorage.setItem("wt_custom-program-backup", serialized); } catch (_) {}
+            return true;
         }
         catch (e) {
-            // best effort
+            return false;
         }
     }
     function toggleSwapPicker(exIndex) {
@@ -5626,35 +5714,7 @@ function ProgramBuilder() {
         });
     }
     async function restart() {
-        // A new program must start a brand-new 8-week cycle. The previous
-        // implementation only reset React state, while the persisted
-        // `custom-program.date` survived and was reused by saveProgram().
-        // That made a freshly generated program inherit the old cycle week.
-        try {
-            if (window.storage) {
-                await window.storage.set("custom-program", "", false);
-                try { window.localStorage.removeItem("wt_custom-program-backup"); } catch (_) {}
-                // Session data is tied to the generated program. Remove every saved
-                // day dynamically so a new cycle can never inherit an old week.
-                const keys = await window.storage.list("custom-session:");
-                for (const key of (keys?.keys || [])) {
-                    try {
-                        await window.storage.delete(key);
-                    }
-                    catch (e) { }
-                }
-                await window.storage.set("training-log", "[]", false);
-                await window.storage.set("stats-session-log", "[]", false);
-                await window.storage.set("session-store", "[]", false);
-                await window.storage.set("freestyle-log", "[]", false);
-                await window.storage.set("cycle-reset-at", new Date().toISOString(), false);
-                await window.storage.set("coach-adjustment", "", false);
-                setTrainingLog([]);
-            }
-        }
-        catch (e) {
-            // Best effort: local state is still reset below.
-        }
+        if (cycleTransition.current) return;
         setStepIndex(0);
         setAnswers({});
         setProgram(null);
@@ -5730,7 +5790,7 @@ function ProgramBuilder() {
                     log.forEach((e) => {
                         if (e.dayIndex === "freestyle")
                             return;
-                        if (new Date(e.date) < cycleStart)
+                        if (!isSessionInProgramCycle(e, cycleStart))
                             return;
                         if (e.status === "completed")
                             completed++;
@@ -5845,6 +5905,7 @@ function ProgramBuilder() {
         }
     }
     function startTracking() {
+        if (cycleTransition.current) return;
         setSelectedDayIndex(0);
         setMode("track");
         saveProgram();
@@ -5866,7 +5927,7 @@ function ProgramBuilder() {
                 const result = await Promise.race([window.storage.get(key, false), timeout]);
                 if (cancelled)
                     return;
-                let savedData = resetStaleCurrentSession(result?.value ? JSON.parse(result.value) : { previous: null, history: [], current: { date: null, exercises: {} } });
+                let savedData = resetStaleCurrentSession(result?.value ? JSON.parse(result.value) : { previous: null, history: [], current: { date: null, exercises: {} } }, programStartDate);
                 // The canonical session store can repair an old/missing custom-session
                 // history. This is what keeps the Coach progression available after a
                 // GitHub/PWA update even when a legacy session journal was incomplete.
@@ -5875,7 +5936,8 @@ function ProgramBuilder() {
                     const store = storeRes?.value ? JSON.parse(storeRes.value) : [];
                     if (Array.isArray(store)) {
                         const canonicalHistory = store
-                            .filter(e => String(e?.dayIndex) === String(selectedDayIndex) && e?.status === "completed" && e?.session?.date)
+                            .filter(e => String(e?.dayIndex) === String(selectedDayIndex) && e?.status === "completed" &&
+                                e?.session?.date && isSessionInProgramCycle(e, programStartDate))
                             .map(e => e.session)
                             .filter(Boolean);
                         const merged = [...(savedData.history || []), ...canonicalHistory];
@@ -5926,7 +5988,7 @@ function ProgramBuilder() {
         return () => {
             cancelled = true;
         };
-    }, [mode, selectedDayIndex, program]);
+    }, [mode, selectedDayIndex, program, programStartDate]);
     // --- Load program start date + training log once when entering track mode ---
     useEffect(() => {
         if (mode !== "track")
@@ -5974,6 +6036,7 @@ function ProgramBuilder() {
         const makeEntry = () => ({
             date: dateKey,
             dayIndex,
+            cycleStart: programStartDate,
             dayTitle: dayTitle || program?.[dayIndex]?.title || `Séance ${Number(dayIndex) + 1}`,
             status: "completed",
             sessionId: `${dateKey}:${dayIndex}:${session.date}`,
@@ -5985,7 +6048,10 @@ function ProgramBuilder() {
             if (stored?.value) log = JSON.parse(stored.value) || [];
         } catch (_) {}
         if (!Array.isArray(log)) log = [];
-        const next = [...log.filter(e => !(e?.date === dateKey && String(e?.dayIndex) === String(dayIndex))), makeEntry()].slice(-120);
+        const entry = makeEntry();
+        const keepOtherSessions = e => !(e?.date === dateKey && String(e?.dayIndex) === String(dayIndex) &&
+            isSessionInProgramCycle(e, programStartDate));
+        const next = [...log.filter(keepOtherSessions), entry].slice(-120);
         await window.storage?.set("training-log", JSON.stringify(next), false);
         // Keep the recovery journal in sync too. This is essential when a user edits
         // an already completed session: Stats must immediately see the new weights/reps.
@@ -5993,8 +6059,7 @@ function ProgramBuilder() {
             const jr = await window.storage?.get("stats-session-log", false);
             let journal = jr?.value ? JSON.parse(jr.value) : [];
             if (!Array.isArray(journal)) journal = [];
-            const entry = makeEntry();
-            const nextJournal = [...journal.filter(e => !(e?.date === dateKey && String(e?.dayIndex) === String(dayIndex))), entry].slice(-240);
+            const nextJournal = [...journal.filter(keepOtherSessions), entry].slice(-240);
             await window.storage?.set("stats-session-log", JSON.stringify(nextJournal), false);
         } catch (_) {}
         // Canonical session store: one authoritative completed record per local day + program day.
@@ -6002,8 +6067,7 @@ function ProgramBuilder() {
             const cr = await window.storage?.get("session-store", false);
             let sessions = cr?.value ? JSON.parse(cr.value) : [];
             if (!Array.isArray(sessions)) sessions = [];
-            const canonicalEntry = makeEntry();
-            const nextSessions = [...sessions.filter(e => !(e?.date === dateKey && String(e?.dayIndex) === String(dayIndex))), { ...canonicalEntry, updatedAt: new Date().toISOString() }].slice(-240);
+            const nextSessions = [...sessions.filter(keepOtherSessions), { ...entry, updatedAt: new Date().toISOString() }];
             await window.storage?.set("session-store", JSON.stringify(nextSessions), false);
         } catch (_) {}
         setTrainingLog(next);
@@ -6017,6 +6081,7 @@ function ProgramBuilder() {
         const entry = {
             date: todayStr,
             dayIndex: selectedDayIndex,
+            cycleStart: programStartDate,
             dayTitle: currentDay?.title || "",
             status,
             sessionId: completedSession ? `${todayStr}:${selectedDayIndex}:${completedSession.date}` : undefined,
@@ -6030,7 +6095,8 @@ function ProgramBuilder() {
             baseLog = Array.isArray(trainingLog) ? trainingLog : [];
         }
         const nextLog = [
-            ...baseLog.filter((e) => !(e.date === todayStr && e.dayIndex === selectedDayIndex)),
+            ...baseLog.filter(e => !(e.date === todayStr && e.dayIndex === selectedDayIndex &&
+                isSessionInProgramCycle(e, programStartDate))),
             entry,
         ].slice(-120);
         setTrainingLog(nextLog);
@@ -6055,8 +6121,7 @@ function ProgramBuilder() {
                 const stored = await window.storage.get(key, false);
                 const entries = stored?.value ? JSON.parse(stored.value) : [];
                 if (!Array.isArray(entries)) continue;
-                const remaining = entries.filter((entry) =>
-                    entry?.date !== last.date || String(entry?.dayIndex) !== String(last.dayIndex));
+                const remaining = entries.filter(entry => sessionRecordKey(entry) !== sessionRecordKey(last));
                 await window.storage.set(key, JSON.stringify(remaining), false);
             }
             if (last.dayIndex === "freestyle") {
@@ -7028,10 +7093,10 @@ function ProgramBuilder() {
             React.createElement("div", { className: "grid grid-cols-2 gap-2" },
                 React.createElement("div", { className: "mc-stat" },
                     React.createElement("span", null, "Séances"),
-                    React.createElement("strong", null, weeklyProgramStatus(program, trainingLog).filter((d) => d.status === "done").length, "/", program.length)),
+                    React.createElement("strong", null, weeklyProgramStatus(program, trainingLog, programStartDate).filter((d) => d.status === "done").length, "/", program.length)),
                 React.createElement("div", { className: "mc-stat" },
                     React.createElement("span", null, "Assiduité cette semaine"),
-                    React.createElement("strong", null, getProgramAdherence(program, trainingLog), "%")),
+                    React.createElement("strong", null, getProgramAdherence(program, trainingLog, programStartDate), "%")),
                 React.createElement("div", { className: "mc-stat" },
                     React.createElement("span", null, "Poids"),
                     React.createElement("strong", null, dashboardData?.bodyweightLog?.length ? `${Number(dashboardData.bodyweightLog[dashboardData.bodyweightLog.length - 1].weight).toFixed(1)} kg` : "—")),
@@ -7044,12 +7109,15 @@ function ProgramBuilder() {
                     React.createElement("div", { style: { fontSize: 10, color: "#6E899E" } }, "Objectif"),
                     React.createElement("div", { style: { fontFamily: displayFont, fontSize: 15, fontWeight: 600 } }, { force: "Force", hypertrophie: "Prise de muscle", perte_gras: "Perte de gras", recomposition: "Recomposition" }[answers.goal] || "Prise de muscle"))),
             React.createElement("button", { onClick: () => setMode("result"), className: "py-4 rounded-lg", style: { background: colors.accent, color: "#04141C", fontFamily: displayFont, fontWeight: 700, fontSize: 15 } }, "Voir le programme"),
+            cycleNotice && React.createElement("div", { className: "mc-v12-card", role: "status" }, cycleNotice),
             weekNumber(programStartDate) > CYCLE_WEEKS && (React.createElement("div", { className: "mc-cycle-alert" },
                 React.createElement("span", { style: { fontSize: 20 } }, "↻"),
                 React.createElement("div", { className: "copy" },
                     React.createElement("div", { className: "title" }, "Ton cycle est terminé"),
                     React.createElement("div", { className: "text" }, "Consulte ton bilan avant de repartir sur un programme adapté.")),
-                React.createElement("button", { onClick: goToReview }, "Voir le bilan"))),
+                React.createElement("div", { className: "flex flex-col gap-2" },
+                    React.createElement("button", { onClick: () => startNewProgramCycle(program, answers) }, "Lancer le nouveau cycle"),
+                    React.createElement("button", { onClick: goToReview }, "Voir le bilan")))),
             React.createElement("div", { className: "mc-quick-actions" }, [
                 { icon: Play, label: "Séance", caption: "Reprendre", action: resumeProgram },
                 { icon: BarChart, label: "Stats", caption: "Progression", action: openDashboard },
@@ -7078,7 +7146,7 @@ function ProgramBuilder() {
             React.createElement("div", { className: "flex items-center justify-between" },
                 React.createElement("div", { className: "mc-section-title" }, "Cette semaine"),
                 React.createElement("button", { onClick: () => setMode("track"), style: { background: "transparent", border: 0, color: "#12B8FF", fontSize: 10 } }, "Voir tout \u2192")),
-            React.createElement("div", { className: "mc-glass rounded-2xl p-3" }, weeklyProgramStatus(program, trainingLog).map((d, i) => (React.createElement("button", { key: i, onClick: () => { setSelectedDayIndex(i); setMode("track"); }, className: "w-full flex items-center gap-3 py-2.5", style: { background: "transparent", border: 0, borderBottom: i < program.length - 1 ? "1px solid #153248" : "none", textAlign: "left" } },
+            React.createElement("div", { className: "mc-glass rounded-2xl p-3" }, weeklyProgramStatus(program, trainingLog, programStartDate).map((d, i) => (React.createElement("button", { key: i, onClick: () => { if (!cycleTransition.current) { setSelectedDayIndex(i); setMode("track"); } }, className: "w-full flex items-center gap-3 py-2.5", style: { background: "transparent", border: 0, borderBottom: i < program.length - 1 ? "1px solid #153248" : "none", textAlign: "left" } },
                 React.createElement("div", { style: { width: 34, height: 34, borderRadius: 10, background: d.status === "done" ? "rgba(39,216,155,.14)" : "#0E2233", border: `1px solid ${d.status === "done" ? "#27D89B" : "#1D405B"}`, display: "flex", alignItems: "center", justifyContent: "center", color: d.status === "done" ? "#27D89B" : "#8CA7BA", fontSize: 13 } }, d.status === "done" ? "✓" : i + 1),
                 React.createElement("div", { style: { flex: 1 } },
                     React.createElement("div", { style: { fontFamily: displayFont, fontSize: 14, color: "#EAF3F8" } }, d.title),
@@ -7743,6 +7811,12 @@ function ProgramBuilder() {
                 React.createElement("div", { className: "mc-v12-muted" }, "du volume de base recommand\u00E9 aujourd'hui.")))),
         mode === "advanced" && (React.createElement("div", { className: "px-4 py-4 pb-40 flex flex-col gap-4" },
             React.createElement("div", { className: "mc-v12-card" },
+                React.createElement("div", { className: "mc-section-title" }, "Cycles d’entraînement"),
+                React.createElement("div", { className: "mc-v12-muted mt-2" }, "Après 8 semaines, l’accueil peut lancer un nouveau cycle avec ton programme actuel."),
+                React.createElement("button", { type: "button", className: "mc-v12-btn mt-3",
+                    "aria-pressed": advancedSettings.autoCycle !== false, onClick: () => updateAdvanced({ autoCycle: advancedSettings.autoCycle === false }) },
+                    advancedSettings.autoCycle !== false ? "Enchaînement automatique activé" : "Enchaînement automatique désactivé")),
+            React.createElement("div", { className: "mc-v12-card" },
                 React.createElement("div", { className: "mc-section-title flex items-center gap-1" }, React.createElement(Sliders, { size: 14 }), "Apparence"),
                 React.createElement("div", { className: "flex gap-2 mt-3" },
                     React.createElement("button", { onClick: () => updateAdvanced({ theme: 'dark' }), className: `mc-v12-btn ${advancedSettings.theme === 'dark' ? 'active' : ''} flex items-center gap-1` }, React.createElement(Moon, { size: 14 }), "Sombre"),
@@ -8131,7 +8205,7 @@ function ProgramBuilder() {
                             } }))))),
                     React.createElement("div", { className: "flex flex-col gap-1.5 mt-2" },
                         React.createElement("div", { style: { fontFamily: displayFont, fontSize: 11, color: colors.faint, letterSpacing: "0.03em" }, className: "uppercase" }, "Cette semaine (lun-dim)"),
-                        weeklyProgramStatus(program, trainingLog).map((d) => (React.createElement("div", { key: d.dayIndex, className: "flex items-center justify-between rounded px-2 py-1.5", style: {
+                        weeklyProgramStatus(program, trainingLog, programStartDate).map((d) => (React.createElement("div", { key: d.dayIndex, className: "flex items-center justify-between rounded px-2 py-1.5", style: {
                                 background: d.status === "missed" ? colors.accentDim : colors.surfaceAlt,
                                 border: `1px solid ${d.status === "missed" ? colors.accent : colors.border}`,
                             } },
