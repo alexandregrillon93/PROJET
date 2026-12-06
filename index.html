@@ -3013,6 +3013,135 @@ const WARMUP = [
     "Squats au poids du corps — 15 reps",
     "1-2 séries légères de l'exercice principal du jour (échauffement spécifique)",
 ];
+const SESSION_EQUIPMENT = {
+    machines: "Machines", cable: "Poulies", dumbbell: "Haltères", barbell: "Barre et disques",
+    rack: "Rack ou supports de barre", bench: "Banc ou support stable", band: "Élastiques",
+    anchor: "Point d’ancrage pour élastiques", pullup: "Barre de traction", lowBar: "Barre basse de tirage", parallel: "Barres parallèles",
+    rope: "Corde à sauter", wheel: "Roue abdominale",
+};
+const SESSION_LOCATIONS = { gym: "Salle", home: "Maison", outdoors: "Dehors", custom: "Personnalisé" };
+function getSessionEquipmentRequirements(exercise) {
+    const text = `${exercise.name} ${exercise.cue || ""}`.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    const { implement } = exercise;
+    if (exercise.equip === "full") {
+        const usesCable = /\b(poulie|cable|face pull|pallof press|v-bar)\b|tirage vertical prise neutre|a la corde/.test(text);
+        if (usesCable) return /\bbanc\b/.test(text) ? ["cable", "bench"] : ["cable"];
+        return ["machines"];
+    }
+    if (!["bodyweight", "band", "dumbbell", "barbell"].includes(implement)) return ["machines"];
+    const required = implement === "bodyweight" ? [] : [implement];
+    if (/\b(banc|chaise|support (?:stable|haut)|sureleve\w*|step|pupitre|copenhagen|copenhague|squat bulgare|nordic curl|mollets assis)\b/.test(text))
+        required.push("bench");
+    if (implement === "barbell" && /\b(developpe|squat|fente)\b/.test(text)) required.push("rack");
+    if (implement === "bodyweight" && /\b(tractions?|dead hang|suspendu|suspends-toi)\b/.test(text)) required.push("pullup");
+    if (implement === "bodyweight" && /rowing inverse/.test(text)) required.push("lowBar");
+    if (implement === "bodyweight" && /\bdips\b/.test(text) && !required.includes("bench")) required.push("parallel");
+    if (implement === "bodyweight" && /\bleste\w*\b/.test(text)) required.push("dumbbell");
+    if (/saut a la corde/.test(text)) required.push("rope");
+    if (/roulette abdominale/.test(text)) required.push("wheel");
+    if (implement === "band" && /ancr|pallof|face pull|woodchop|kickback|good morning pull through|pushdown|planche avec tirage|dead bug avec tirage|rotation externe/.test(text))
+        required.push("anchor");
+    return required;
+}
+function adaptSessionForEquipment(plan, answers, equipment) {
+    const available = new Set(equipment);
+    const canUse = ex => getSessionEquipmentRequirements(ex).every(item => available.has(item));
+    const occupied = new Set(plan.exercises.filter(canUse).map(ex => ex.name));
+    const limitations = (answers.limitations || []).filter(value => value !== "aucune");
+    const targetKey = target => `${target.category}|${target.portion}`;
+    const changes = [];
+    const exercises = [];
+    const sets = [];
+    plan.exercises.forEach((current, index) => {
+        const originalSets = plan.sets[index];
+        if (canUse(current)) {
+            exercises.push(current);
+            sets.push(originalSets);
+            return;
+        }
+        const portion = current.portion || classifyPortion(current.category, current.subgroup || "", current.name);
+        const currentTargets = new Set(getStatMuscleTargets(current).map(targetKey));
+        const candidates = filterPool(current.category, "full", limitations, answers.level)
+            .filter(ex => canUse(ex) && ex.portion === portion && !!ex.isTime === !!current.isTime && !occupied.has(ex.name))
+            .map(ex => ({ ex, overlap: getStatMuscleTargets(ex).filter(target => currentTargets.has(targetKey(target))).length }));
+        candidates.sort((a, b) => b.overlap - a.overlap ||
+            Number(isAdvancedMovement(a.ex)) - Number(isAdvancedMovement(b.ex)) ||
+            Number(isStableAnchorExercise(b.ex) === isStableAnchorExercise(current)) -
+                Number(isStableAnchorExercise(a.ex) === isStableAnchorExercise(current)));
+        const candidate = candidates[0]?.ex;
+        if (!candidate) {
+            changes.push({ from: current.name, portion: portion || current.category });
+            return;
+        }
+        occupied.add(candidate.name);
+        const replacement = withId({ ...candidate, isRenforcement: current.isRenforcement });
+        const count = Math.min(originalSets, maxSetsPerExercise(replacement, answers));
+        replacement.target = `${count}x${getExerciseRepRange(replacement, answers.goal, answers.level)}`;
+        replacement.rest = getExerciseRest(replacement, answers, index === 0);
+        exercises.push(replacement);
+        sets.push(count);
+        changes.push({ from: current.name, to: replacement.name, portion: portion || current.category,
+            reducedSets: originalSets - count });
+    });
+    const covered = new Set(exercises.flatMap(getStatMuscleTargets).map(targetKey));
+    const missingPortions = [...new Set(plan.exercises.flatMap(getStatMuscleTargets)
+        .filter(target => !covered.has(targetKey(target))).map(target => target.portion))];
+    const supersets = changes.length
+        ? getPlannedSupersets({ exercises }, exercises, answers, withPlannedSets(exercises, sets, answers))
+        : plan.supersets;
+    return { exercises, sets, supersets, changes, missingPortions };
+}
+function SessionLocationPicker({ plan, answers, preferences, onConfirm }) {
+    const [location, setLocation] = useState(Object.hasOwn(SESSION_LOCATIONS, preferences?.last) ? preferences.last : answers.equip === "full" ? "gym" : "home");
+    const homeEquipment = { dumbbell: ["dumbbell"], barbell: ["barbell"], basic: ["dumbbell", "barbell"], band: ["band"] };
+    const getEquipment = place => Array.isArray(preferences?.[place])
+        ? preferences[place].filter(item => Object.hasOwn(SESSION_EQUIPMENT, item))
+        : place === "gym" ? Object.keys(SESSION_EQUIPMENT) : place === "home" ? homeEquipment[answers.equip] || [] : [];
+    const [equipment, setEquipment] = useState(() => getEquipment(location));
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState("");
+    const prepared = useMemo(() => adaptSessionForEquipment(plan, answers, equipment), [plan, answers, equipment]);
+    const setPlace = place => { setLocation(place); setEquipment(getEquipment(place)); };
+    const toggleItem = item => setEquipment(previous => previous.includes(item) ? previous.filter(value => value !== item) : [...previous, item]);
+    async function confirmLocation() {
+        setBusy(true);
+        setError("");
+        try {
+            if (!(await onConfirm({ ...prepared, location, equipment }))) setError("Impossible d’enregistrer la séance. Réessaie.");
+        } finally {
+            setBusy(false);
+        }
+    }
+    return React.createElement("section", { className: "px-4 py-4 flex flex-col gap-3", "aria-labelledby": "session-location-title" },
+        React.createElement("div", { className: "mc-v12-card" },
+            React.createElement("h2", { id: "session-location-title", className: "mc-section-title" }, "Où t’entraînes-tu aujourd’hui ?"),
+            React.createElement("div", { className: "flex flex-wrap gap-2 mt-3" }, Object.entries(SESSION_LOCATIONS).map(([key, label]) =>
+                React.createElement("button", { key, type: "button", className: `mc-v12-btn ${location === key ? "active" : ""}`,
+                    "aria-pressed": location === key, disabled: busy, onClick: () => setPlace(key) }, label)))),
+        React.createElement("fieldset", { className: "mc-v12-card" },
+            React.createElement("legend", { className: "mc-section-title" }, "Matériel disponible"),
+            React.createElement("p", { className: "mc-v12-muted" }, "Les exercices au poids du corps sont inclus."),
+            React.createElement("div", { className: "flex flex-wrap gap-2 mt-3" }, Object.entries(SESSION_EQUIPMENT).map(([key, label]) =>
+                React.createElement("button", { key, type: "button", className: `mc-v12-btn ${equipment.includes(key) ? "active" : ""}`,
+                    "aria-pressed": equipment.includes(key), disabled: busy, onClick: () => toggleItem(key) }, label)))),
+        React.createElement("div", { className: "mc-v12-card", "aria-live": "polite" },
+            React.createElement("h3", { className: "mc-section-title" }, "Aperçu de la séance"),
+            React.createElement("p", { className: "mc-v12-muted mt-2" },
+                `${prepared.exercises.length} exercice(s) · ${prepared.sets.reduce((sum, count) => sum + count, 0)} séries prévues`),
+            prepared.changes.length
+                ? React.createElement("ul", { className: "mt-2 pl-4 list-disc" }, prepared.changes.map(change =>
+                    React.createElement("li", { key: change.from, className: "mt-1" }, change.to
+                        ? `${change.from} → ${change.to}${change.reducedSets ? ` · ${change.reducedSets} série(s) en moins` : ""}`
+                        : `${change.from} · ${change.portion} · aucun équivalent avec ce matériel`)))
+                : React.createElement("p", { className: "mc-v12-muted mt-2" }, "Tu peux faire la séance prévue."),
+            prepared.missingPortions.length > 0 && React.createElement("p", { className: "mt-2" },
+                `Portions moins couvertes aujourd’hui · ${prepared.missingPortions.join(" · ")}`),
+            !prepared.exercises.length && React.createElement("p", { className: "mt-2" },
+                "Ajoute du matériel ou choisis une autre séance.")),
+        error && React.createElement("p", { role: "alert" }, error),
+        React.createElement("button", { type: "button", className: "mc-v12-btn active py-3", disabled: busy || !prepared.exercises.length,
+            onClick: confirmLocation }, busy ? "Enregistrement…" : "Ouvrir cette séance"));
+}
 const CARDIO_ADVICE = {
     force: "Cardio léger optionnel, 1x/semaine 15-20 min, pour la récupération sans nuire à la force.",
     hypertrophie: "1-2x/semaine, 20 min à intensité modérée, en dehors des jours de jambes si possible.",
@@ -3964,8 +4093,14 @@ function resetStaleCurrentSession(sessionData, programStartDate) {
     const currentSessionDate = current?.date || current?.timerStartedAt || current?.updatedAt;
     if (programStartDate && currentSessionDate && +new Date(currentSessionDate) < +new Date(programStartDate))
         return { ...sessionData, current: { date: null, exercises: {} } };
+    if (current?.locationPlan && currentSessionDate && localDateKey(currentSessionDate) !== localDateKey() && !sessionDraftHasWork(current))
+        return { ...sessionData, current: { date: null, exercises: {} } };
     if (!currentSessionDate || isDateInCurrentWeek(currentSessionDate)) return sessionData;
     return { ...sessionData, current: { date: null, exercises: {} } };
+}
+function sessionDraftHasWork(current) {
+    return !!current?.timerStartedAt || Object.values(current?.exercises || {})
+        .some(sets => Array.isArray(sets) && sets.some(set => set?.done || set?.weight || set?.reps));
 }
 function cycleWeekRange(startDateIso, weekIndex = 1) {
     const start = startDateIso instanceof Date ? new Date(startDateIso) : new Date(startDateIso || Date.now());
@@ -4715,6 +4850,9 @@ function ProgramBuilder() {
     // --- Tracking state (active when mode === 'track') ---
     const [selectedDayIndex, setSelectedDayIndex] = useState(0);
     const [dayData, setDayData] = useState(null);
+    const [loadedDayIndex, setLoadedDayIndex] = useState(null);
+    const previousEditDraft = useRef(null);
+    const sessionLocationSaving = useRef(false);
     const [exerciseSessions, setExerciseSessions] = useState([]);
     const [loading, setLoading] = useState(false);
     const [restTimer, setRestTimer] = useState(null);
@@ -4724,8 +4862,8 @@ function ProgramBuilder() {
     const step = STEPS[stepIndex];
     const isLastStep = stepIndex === STEPS.length - 1;
     const currentDay = program ? program[selectedDayIndex] : null;
-    const sessionStartedAt = !editingPrevious ? dayData?.current?.timerStartedAt || null : null;
-    const sessionPausedAt = !editingPrevious ? dayData?.current?.timerPausedAt || null : null;
+    const sessionStartedAt = !editingPrevious && loadedDayIndex === selectedDayIndex ? dayData?.current?.timerStartedAt || null : null;
+    const sessionPausedAt = !editingPrevious && loadedDayIndex === selectedDayIndex ? dayData?.current?.timerPausedAt || null : null;
     const sessionElapsedSeconds = sessionStartedAt
         ? Math.max(0, Math.floor(((sessionPausedAt ? new Date(sessionPausedAt).getTime() : now) - new Date(sessionStartedAt).getTime()) / 1000))
         : 0;
@@ -4748,14 +4886,20 @@ function ProgramBuilder() {
         const minutes = estimateSessionMinutes({ ...day, exercises }, answers, plan.supersets);
         return { ...day, exercises, minutes, supersets: plan.supersets, exerciseIndices: plan.exerciseIndices };
     });
-    const activePlan = currentVolumePlan.days[selectedDayIndex];
-    const sessionExercises = activePlan ? [
+    const plannedDay = currentVolumePlan.days[selectedDayIndex];
+    const trackingDayReady = !loading && loadedDayIndex === selectedDayIndex && !!dayData;
+    const locationPlan = mode === "track" && trackingDayReady ? dayData.current?.locationPlan : null;
+    const draftHasWork = sessionDraftHasWork(dayData?.current);
+    const needsSessionLocation = trackingDayReady && !editingPrevious && !locationPlan && !draftHasWork;
+    const activePlan = locationPlan || plannedDay;
+    const mainSessionExercises = activePlan ? [
         ...activePlan.exercises,
-        ...[...new Map([...activeDay.exercises, ...currentDay.exercises].map(ex => [ex.id, ex])).values()].filter(ex =>
+        ...(locationPlan ? [] : [...new Map([...activeDay.exercises, ...currentDay.exercises].map(ex => [ex.id, ex])).values()]).filter(ex =>
             !activePlan.exercises.some(planned => planned.id === ex.id) &&
             dayData?.current?.exercises?.[ex.id]?.some(set => set.done || set.weight || set.reps)),
-        ...((dayData?.current?.sessionExercises || []).filter(extra => !activeDay.exercises.some(ex => ex.id === extra.id))),
     ] : [];
+    const sessionExercises = activePlan ? [...mainSessionExercises, ...(dayData?.current?.sessionExercises || [])
+        .filter(extra => !mainSessionExercises.some(ex => ex.id === extra.id))] : [];
     const sessionExerciseIds = new Set(sessionExercises.map(ex => ex.id));
     useEffect(() => {
         const timer = setTimeout(() => setShowSplash(false), 2300);
@@ -4870,7 +5014,7 @@ function ProgramBuilder() {
             for (let i = 0; i < program.length; i++) {
                 const res = await window.storage?.get(`custom-session:${i}`, false);
                 if (!res?.value) continue;
-                const data = JSON.parse(res.value);
+                const data = resetStaleCurrentSession(JSON.parse(res.value), programStartDate);
                 const current = data?.current;
                 const hasInputs = Object.values(current?.exercises || {}).some(sets =>
                     (sets || []).some(set => String(set?.weight ?? "").trim() !== "" || String(set?.reps ?? "").trim() !== "")
@@ -5701,6 +5845,7 @@ function ProgramBuilder() {
         setResultSwapPickerFor((prev) => (prev === key ? null : key));
     }
     function toggleSuperset(dayIndex, i, j) {
+        if (locationPlan) return;
         setProgram((prev) => {
             const original = activePlan.exerciseIndices;
             const first = original[i], second = original[j];
@@ -5910,6 +6055,38 @@ function ProgramBuilder() {
         setMode("track");
         saveProgram();
     }
+    async function confirmSessionLocation(prepared) {
+        if (sessionLocationSaving.current || !trackingDayReady || !needsSessionLocation || !prepared.exercises.length) return false;
+        sessionLocationSaving.current = true;
+        const dayIndex = selectedDayIndex;
+        const date = new Date().toISOString();
+        const nextData = { ...dayData, current: { ...dayData.current, date, updatedAt: date, locationPlan: prepared } };
+        try {
+            if (!(await window.storage.set(`custom-session:${dayIndex}`, JSON.stringify(nextData), false))) return false;
+            setDayData(nextData);
+            updateAdvanced({ sessionLocations: { ...(advancedSettings.sessionLocations || {}),
+                last: prepared.location, [prepared.location]: prepared.equipment } });
+            return true;
+        } catch (_) {
+            return false;
+        } finally {
+            sessionLocationSaving.current = false;
+        }
+    }
+    async function changeSessionLocation() {
+        if (!locationPlan || draftHasWork || editingPrevious) return;
+        const nextData = { ...dayData, current: { date: null, exercises: {} } };
+        try {
+            if (await window.storage.set(`custom-session:${selectedDayIndex}`, JSON.stringify(nextData), false))
+                setDayData(nextData);
+        } catch (_) {}
+    }
+    function selectTrackingDay(index) {
+        if (index === selectedDayIndex || sessionLocationSaving.current) return;
+        if (editingPrevious) cancelEdit();
+        setSelectedDayIndex(index);
+        setRestTimer(null);
+    }
     // --- Load session data for selected day when in track mode ---
     useEffect(() => {
         if (mode !== "track" || !program)
@@ -5973,11 +6150,13 @@ function ProgramBuilder() {
                 setExerciseSessions(sessions.length ? sessions : history);
                 setNow(Date.now());
                 setDayData(cleanedData);
+                setLoadedDayIndex(selectedDayIndex);
             }
             catch (e) {
                 if (!cancelled) {
                     setExerciseSessions([]);
                     setDayData({ previous: null, history: [], current: { date: null, exercises: {} } });
+                    setLoadedDayIndex(selectedDayIndex);
                 }
             }
             finally {
@@ -6160,6 +6339,7 @@ function ProgramBuilder() {
         }
     }
     const persist = useCallback((nextData) => {
+        if (editingPrevious) return;
         // Save every change immediately. Mobile browsers can suspend a pending
         // debounce timer when the app is backgrounded, which used to lose the
         // current workout.
@@ -6168,13 +6348,13 @@ function ProgramBuilder() {
             const payload = { ...nextData, current: { ...(nextData?.current || {}), updatedAt: new Date().toISOString() } };
             window.storage?.set(key, JSON.stringify(payload), false);
         } catch (e) { console.warn("session autosave failed", e); }
-    }, [selectedDayIndex]);
+    }, [selectedDayIndex, editingPrevious]);
     // During a workout we persist only the draft. A draft is NEVER a completed
     // session and therefore can never inflate adherence, volume or PR statistics.
     // The canonical completed record is written only by finishSession().
     useEffect(() => {
         const exercises = dayData?.current?.exercises;
-        if (mode !== "track" || editingPrevious || !exercises) return;
+        if (mode !== "track" || editingPrevious || loadedDayIndex !== selectedDayIndex || !exercises) return;
         const hasData = Object.values(exercises).some(sets => (sets || []).some(set => String(set?.weight ?? "").trim() !== "" || String(set?.reps ?? "").trim() !== ""));
         if (!hasData) return;
         const timer = setTimeout(() => {
@@ -6185,7 +6365,7 @@ function ProgramBuilder() {
         }, 250);
         return () => clearTimeout(timer);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [mode, editingPrevious, dayData?.current?.exercises, selectedDayIndex]);
+    }, [mode, editingPrevious, dayData?.current?.exercises, selectedDayIndex, loadedDayIndex]);
     useEffect(() => {
         if (!restTimer)
             return;
@@ -6406,14 +6586,15 @@ function ProgramBuilder() {
             setTimeout(() => setImportFlash(null), 4000);
             return;
         }
+        previousEditDraft.current = dayData.current;
         setDayData((prev) => {
             if (!prev.previous)
                 return prev;
             const previous = prev.previous;
             const savedExtras = Array.isArray(previous.sessionExercises) ? previous.sessionExercises : [];
-            const activeIds = new Set((activeDay?.exercises || []).map(ex => ex.id));
+            const activeIds = new Set((previous.locationPlan?.exercises || plannedDay?.exercises || []).map(ex => ex.id));
             const metaExtras = Object.entries(previous.exerciseMeta || {}).filter(([id]) => !activeIds.has(id) && !savedExtras.some(ex => ex.id === id)).map(([id, meta]) => ({ id, name: meta.name || id, category: meta.category || "", portion: meta.portion || null, subgroup: meta.subgroup || "", target: meta.target || `${GOAL_SCHEMES[answers?.goal]?.sets || 3}x${meta.isTime ? "30-45" : (GOAL_SCHEMES[answers?.goal]?.reps || "8-12")}`, rest: meta.rest || (GOAL_SCHEMES[answers?.goal]?.rest || 90), isTime: !!meta.isTime, isBodyweight: !!meta.isBodyweight, isRenforcement: !!meta.isRenforcement }));
-            return { ...prev, current: { date: previous.date, exercises: JSON.parse(JSON.stringify(previous.exercises)), sessionExercises: JSON.parse(JSON.stringify([...savedExtras, ...metaExtras])) } };
+            return { ...prev, current: { date: previous.date, locationPlan: previous.locationPlan, exercises: JSON.parse(JSON.stringify(previous.exercises)), sessionExercises: JSON.parse(JSON.stringify([...savedExtras, ...metaExtras])) } };
         });
         setEditingPrevious(true);
     }
@@ -6444,6 +6625,7 @@ function ProgramBuilder() {
         });
     }
     function beginSessionTimer() {
+        if (!trackingDayReady || needsSessionLocation) return;
         const startIso = new Date().toISOString();
         setNow(Date.now());
         setDayData((prev) => {
@@ -6454,7 +6636,9 @@ function ProgramBuilder() {
         });
     }
     function cancelEdit() {
-        setDayData((prev) => ({ ...prev, current: { date: null, exercises: {} } }));
+        const draft = previousEditDraft.current || { date: null, exercises: {} };
+        previousEditDraft.current = null;
+        setDayData((prev) => ({ ...prev, current: draft }));
         setEditingPrevious(false);
         setShowSessionAddPicker(false);
     }
@@ -6476,6 +6660,7 @@ function ProgramBuilder() {
     }
 
     async function finishSession() {
+        if (!trackingDayReady || needsSessionLocation) return;
         if (editingPrevious && !isDateInCurrentWeek(dayData?.previous?.date)) {
             cancelEdit();
             setImportFlash("Cette séance appartient à une semaine précédente et ne peut plus être modifiée.");
@@ -6492,6 +6677,7 @@ function ProgramBuilder() {
 
         if (editingPrevious) {
             const updated = {
+                ...dayData.previous,
                 date: dayData.previous?.date || nowIso,
                 exercises: dayData.current?.exercises || {},
                 sessionExercises: dayData.current?.sessionExercises || [],
@@ -6501,7 +6687,8 @@ function ProgramBuilder() {
             const history = (dayData.history || []).slice();
             if (history.length) history[history.length - 1] = updated;
             else history.push(updated);
-            const nextData = { previous: updated, history, current: { date: null, exercises: {} } };
+            const nextData = { previous: updated, history, current: previousEditDraft.current || { date: null, exercises: {} } };
+            previousEditDraft.current = null;
             setDayData(nextData);
             try {
                 if (window.storage) await window.storage.set(`custom-session:${selectedDayIndex}`, JSON.stringify(nextData), false);
@@ -6519,6 +6706,7 @@ function ProgramBuilder() {
             date: nowIso,
             startedAt: timerStartTime || null,
             durationSeconds: sessionDurationSeconds,
+            locationPlan: dayData?.current?.locationPlan,
             exercises: getLoggedExercises(dayData?.current?.exercises),
             sessionExercises: dayData?.current?.sessionExercises || [],
             exerciseMeta,
@@ -7008,7 +7196,7 @@ function ProgramBuilder() {
                 React.createElement("strong", { style: { fontFamily: dataFont, fontSize: 18, color: sessionPausedAt ? colors.muted : colors.accent, fontVariantNumeric: "tabular-nums" } }, formatSessionElapsedTime(sessionElapsedSeconds)),
                 React.createElement("button", { type: "button", onClick: togglePauseSessionTimer, "aria-label": sessionPausedAt ? "Reprendre le chrono" : "Mettre le chrono en pause", style: { padding: "4px 10px", borderRadius: 8, background: colors.accent, color: "#04141C", fontSize: 12, fontWeight: 700, display: "inline-flex", alignItems: "center", gap: 5 } }, React.createElement(sessionPausedAt ? Play : Pause, { size: 11 }), sessionPausedAt ? "Reprendre" : "Pause"),
                 React.createElement("button", { type: "button", onClick: resetSessionTimer, "aria-label": "Remettre le chrono \u00E0 0", style: { padding: "4px 10px", borderRadius: 8, background: "transparent", border: `1px solid ${colors.border}`, color: colors.text, fontSize: 12, display: "inline-flex", alignItems: "center", gap: 5 } }, React.createElement(RotateCcw, { size: 11 }), "0")),
-                            mode === "track" && !editingPrevious && !sessionStartedAt && React.createElement("button", { type: "button", onClick: beginSessionTimer, className: "mt-2 px-4 py-2 rounded-lg font-semibold flex items-center gap-2", style: { background: colors.accent, color: "#000", display: "flex" } }, React.createElement(Play, { size: 14 }), "Commencer la séance"))),
+                            mode === "track" && trackingDayReady && !needsSessionLocation && !editingPrevious && !sessionStartedAt && React.createElement("button", { type: "button", onClick: beginSessionTimer, className: "mt-2 px-4 py-2 rounded-lg font-semibold flex items-center gap-2", style: { background: colors.accent, color: "#000", display: "flex" } }, React.createElement(Play, { size: 14 }), "Démarrer le chrono"))),
                         restTimer && (React.createElement("div", { className: "fixed bottom-0 left-0 right-0 px-4 py-3 flex items-center gap-3", style: { background: colors.surfaceAlt, borderTop: `1px solid ${colors.accent}`, zIndex: 50 } },
             (() => {
                 const remaining = Math.max(0, (restTimer.endTime - now) / 1000);
@@ -8131,7 +8319,7 @@ function ProgramBuilder() {
             React.createElement("div", { className: "flex items-center gap-2 px-4 py-3", style: { borderBottom: `1px solid ${colors.border}` } },
                 React.createElement("button", { onClick: () => setMode("result"), className: "p-1.5 rounded", style: { background: colors.surface, border: `1px solid ${colors.border}`, color: colors.muted } },
                     React.createElement(ArrowLeft, { size: 16 })),
-                React.createElement("div", { className: "flex gap-2 overflow-x-auto" }, program.map((d, i) => (React.createElement("button", { key: i, onClick: () => setSelectedDayIndex(i), className: "px-3 py-2 rounded shrink-0 uppercase", style: {
+                React.createElement("div", { className: "flex gap-2 overflow-x-auto" }, program.map((d, i) => (React.createElement("button", { key: i, onClick: () => selectTrackingDay(i), className: "px-3 py-2 rounded shrink-0 uppercase", style: {
                         fontFamily: displayFont,
                         fontSize: 11,
                         letterSpacing: "0.03em",
@@ -8212,11 +8400,23 @@ function ProgramBuilder() {
                             React.createElement("div", { style: { fontFamily: displayFont, fontSize: 12 } }, d.title),
                             d.status === "done" && React.createElement("span", { style: { color: colors.good, fontSize: 11, fontFamily: dataFont } }, "\u2713 fait"),
                             d.status === "missed" && (React.createElement("button", { onClick: () => {
-                                    setSelectedDayIndex(d.dayIndex);
+                                    selectTrackingDay(d.dayIndex);
                                     setShowLog(false);
                                 }, style: { fontFamily: dataFont, fontSize: 11, color: colors.accent, background: "transparent", border: "none" } }, "\u00E0 rattraper \u2192")),
                             d.status === "todo" && React.createElement("span", { style: { color: colors.faint, fontSize: 11, fontFamily: dataFont } }, "\u00E0 faire")))))))),
-            loading || !dayData ? (React.createElement("div", { className: "px-4 py-10 text-center", style: { color: colors.muted } }, "Chargement\u2026")) : (React.createElement("div", { className: "px-4 py-4 flex flex-col gap-4" },
+            !trackingDayReady ? React.createElement("div", { className: "px-4 py-10 text-center", style: { color: colors.muted } }, "Chargement…")
+                : needsSessionLocation ? React.createElement(React.Fragment, null,
+                    lastSessionDuration !== null && React.createElement("div", { className: "mc-v12-card mx-4 mt-3", role: "status" },
+                        `Séance validée · ${formatSessionElapsedTime(lastSessionDuration)}`),
+                    React.createElement(SessionLocationPicker, { key: selectedDayIndex, plan: plannedDay, answers,
+                        preferences: advancedSettings.sessionLocations, onConfirm: confirmSessionLocation }),
+                    isDateInCurrentWeek(dayData.previous?.date) && React.createElement("button", {
+                        type: "button", className: "mc-v12-btn mx-4", onClick: editPreviousSession }, "Modifier la dernière séance"))
+                : (React.createElement("div", { className: "px-4 py-4 flex flex-col gap-4" },
+                locationPlan && React.createElement("div", { className: "mc-v12-card flex justify-between items-center gap-2" },
+                    React.createElement("span", null, `Lieu · ${SESSION_LOCATIONS[locationPlan.location]}`),
+                    !draftHasWork && !editingPrevious && React.createElement("button", { type: "button", className: "mc-v12-btn",
+                        onClick: changeSessionLocation }, "Changer le lieu")),
                 dayData.history?.length > 0 && !editingPrevious && (React.createElement("div", { className: "flex items-center justify-between" },
                     React.createElement("div", { className: "flex items-center gap-1", style: { color: colors.accent, fontSize: 12, fontFamily: dataFont } },
                         React.createElement(Flame, { size: 13 }),
@@ -8235,7 +8435,8 @@ function ProgramBuilder() {
                 editingPrevious && (React.createElement("button", { onClick: addExerciseFromPrompt, className: "w-full py-2 rounded uppercase", style: { background: colors.surface, color: colors.accent, border: `1px dashed ${colors.accent}`, fontFamily: displayFont, fontSize: 11 } }, "+ Ajouter un exercice à cette séance")),
                 React.createElement("div", { style: { background: colors.surface, border: `1px solid ${colors.border}` }, className: "rounded-lg p-3" },
                     React.createElement("div", { style: { fontFamily: displayFont, fontWeight: 600, fontSize: 14, display: "flex", alignItems: "center", gap: 6 }, className: "mb-2" }, React.createElement(Flame, { size: 14, color: colors.accent }), `Échauffement (${getWarmupMinutes(answers, sessionExercises.length)} min)`),
-                    React.createElement("ul", { style: { color: colors.muted, fontSize: 12 }, className: "flex flex-col gap-1 pl-4 list-disc" }, WARMUP.map((w, i) => (React.createElement("li", { key: i }, w))))),
+                    React.createElement("ul", { style: { color: colors.muted, fontSize: 12 }, className: "flex flex-col gap-1 pl-4 list-disc" }, WARMUP.map((w, i) =>
+                        React.createElement("li", { key: i }, i === 0 && locationPlan && !locationPlan.equipment.includes("machines") ? "Marche active ou petits pas sur place — 5 min" : w)))),
                 sessionExercises.map((ex, exIndex) => {
                     const sets = getExSets(ex.id);
                     const prevSets = getPrevSets(ex.id);
@@ -8246,8 +8447,8 @@ function ProgramBuilder() {
                     const history = getExerciseHistory(exerciseSessions, ex);
                     const series = getTopWeightSeries(ex.id);
                     const group = getGroupForIndex(activePlan?.supersets, exIndex);
-                    const programExerciseIndex = activePlan.exerciseIndices[exIndex];
-                    const canLinkNext = activePlan.exerciseIndices[exIndex + 1] === programExerciseIndex + 1;
+                    const programExerciseIndex = activePlan.exerciseIndices?.[exIndex];
+                    const canLinkNext = !locationPlan && activePlan.exerciseIndices?.[exIndex + 1] === programExerciseIndex + 1;
                     const linkedToNext = group && group.includes(exIndex + 1);
                     return (React.createElement(Fragment, { key: ex.id },
                         React.createElement("div", { style: { background: colors.surface, border: `1px solid ${group ? "#F2C94C" : colors.border}`, borderLeft: `4px solid ${catColor}` }, className: "rounded-lg p-3" },
