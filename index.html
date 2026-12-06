@@ -3874,6 +3874,19 @@ function isSessionInProgramCycle(entry, startDate) {
     if (entry.session?.date) return +new Date(entry.session.date) >= +new Date(startDate);
     return entry.date >= localDateKey(startDate);
 }
+function exerciseSessionKey(dayIndex, date) {
+    return `${String(dayIndex)}|${Date.parse(date)}`;
+}
+function mergeExerciseSessions(older, preferred) {
+    if (!older) return preferred;
+    const exercises = { ...older.exercises };
+    for (const [id, sets] of Object.entries(preferred.exercises || {})) {
+        if (!(Array.isArray(exercises[id]) && exercises[id].some(isRecordedExerciseSet)) ||
+            (Array.isArray(sets) && sets.some(isRecordedExerciseSet))) exercises[id] = sets;
+    }
+    return { ...older, ...preferred, exercises,
+        exerciseMeta: { ...older.exerciseMeta, ...preferred.exerciseMeta } };
+}
 async function archiveProgramSessions({ keepDraft = false } = {}) {
     const read = async key => {
         const result = await window.storage.get(key, false);
@@ -3891,12 +3904,15 @@ async function archiveProgramSessions({ keepDraft = false } = {}) {
                 Array.isArray(sets) && sets.some(set => set?.done || set?.weight || set?.reps)));
     })) return false;
     const archived = new Map();
-    const knownSessions = new Set();
-    for (const log of [training, journal, canonical]) {
-        for (const entry of Array.isArray(log) ? log : []) {
-            if (entry?.status !== "completed" || !entry.session?.date) continue;
-            archived.set(sessionRecordKey(entry), entry);
-            knownSessions.add(`${entry.dayIndex}|${+new Date(entry.session.date)}`);
+    const storedRecords = Array.isArray(canonical) ? canonical : [];
+    const hasSession = entry => entry?.status === "completed" &&
+        Number.isFinite(Date.parse((entry.session || entry).date)) && !!(entry.session || entry).exercises;
+    for (const log of [training, journal, storedRecords]) {
+        for (const entry of (Array.isArray(log) ? log : []).filter(hasSession)) {
+            const session = entry.session || entry;
+            const key = exerciseSessionKey(entry.dayIndex, session.date);
+            const existing = archived.get(key);
+            archived.set(key, { ...existing, ...entry, session: mergeExerciseSessions(existing?.session, session) });
         }
     }
     days.forEach((day, index) => {
@@ -3907,12 +3923,20 @@ async function archiveProgramSessions({ keepDraft = false } = {}) {
             const date = localDateKey(session.date);
             const entry = { date, dayIndex, status: "completed", session,
                 sessionId: `${date}:${dayIndex}:${session.date}` };
-            const key = sessionRecordKey(entry);
-            if (!knownSessions.has(`${dayIndex}|${+new Date(session.date)}`) && !archived.has(key))
-                archived.set(key, entry);
+            const key = exerciseSessionKey(dayIndex, session.date);
+            const existing = archived.get(key);
+            archived.set(key, existing ? { ...existing, session: mergeExerciseSessions(session, existing.session) } : entry);
         }
     });
-    if (archived.size && !(await window.storage.set("session-store", JSON.stringify([...archived.values()]), false)))
+    const recordKeys = new Set();
+    const records = [...archived].map(([key, entry]) => {
+        const recordKey = sessionRecordKey(entry);
+        if (recordKeys.has(recordKey)) return { ...entry, recoveredSessionId: key };
+        recordKeys.add(recordKey);
+        return entry;
+    });
+    const otherRecords = storedRecords.filter(entry => !hasSession(entry) && !recordKeys.has(sessionRecordKey(entry || {})));
+    if (records.length && !(await window.storage.set("session-store", JSON.stringify([...otherRecords, ...records]), false)))
         throw new Error("Impossible de conserver l’historique des séances.");
     return true;
 }
@@ -3934,13 +3958,9 @@ async function readExerciseSessions() {
     const add = (session, dayIndex, dayTitle) => {
         const timestamp = Date.parse(session?.date);
         if (!Number.isFinite(timestamp) || !session.exercises) return;
-        const key = `${timestamp}|${String(dayIndex)}`;
-        const previous = sessions.get(key);
-        sessions.set(key, {
-            ...previous, ...session, dayTitle: dayTitle || session.dayTitle || previous?.dayTitle,
-            exercises: { ...previous?.exercises, ...session.exercises },
-            exerciseMeta: { ...previous?.exerciseMeta, ...session.exerciseMeta },
-        });
+        const key = exerciseSessionKey(dayIndex, session.date);
+        const merged = mergeExerciseSessions(sessions.get(key), session);
+        sessions.set(key, { ...merged, dayTitle: dayTitle || merged.dayTitle });
     };
     const list = (value) => Array.isArray(value) ? value : [];
     days.forEach((day, index) => {
@@ -4057,7 +4077,7 @@ async function recoverSavedWorkouts(bundle) {
     const stored = await window.storage.get("session-store", false);
     const records = stored?.value ? JSON.parse(stored.value) : [];
     if (!Array.isArray(records)) throw new Error("L’historique actuel n’a pas pu être lu.");
-    const identity = entry => `${String(entry.dayIndex)}|${Date.parse(entry.session?.date)}`;
+    const identity = entry => exerciseSessionKey(entry.dayIndex, entry.session?.date);
     const byIdentity = new Map(records.filter(entry => entry?.session?.date).map(entry => [identity(entry), entry]));
     const changed = new Set();
     for (const incoming of importedRecords) {
@@ -4188,6 +4208,16 @@ function buildSessionSets(current, count, target) {
             ? { weight: String(suggested.weight), reps: String(suggested.reps), coachPrefilled: true }
             : { weight: "", reps: "" });
     }
+    return sets;
+}
+function copyPreviousSeries(current, previous) {
+    const sets = (current || []).slice();
+    previous.forEach((set, index) => {
+        const existing = sets[index];
+        if (existing?.done || (existing && !existing.coachPrefilled &&
+            [existing.weight, existing.reps].some(value => String(value ?? "").trim() !== ""))) return;
+        sets[index] = { weight: String(set.weight ?? ""), reps: String(set.reps), coachPrefilled: true };
+    });
     return sets;
 }
 function getLoggedExercises(exercises) {
@@ -5091,6 +5121,9 @@ function ProgramBuilder() {
     });
     const plannedDay = currentVolumePlan.days[selectedDayIndex];
     const trackingDayReady = !loading && loadedDayIndex === selectedDayIndex && !!dayData;
+    const cycleDayCount = new Set((dayData?.history || [])
+        .filter(session => isSessionInProgramCycle({ session }, programStartDate))
+        .map(session => localDateKey(session.date))).size;
     const locationPlan = mode === "track" && trackingDayReady ? dayData.current?.locationPlan : null;
     const draftHasWork = sessionDraftHasWork(dayData?.current);
     const needsSessionLocation = trackingDayReady && !editingPrevious && !locationPlan && !draftHasWork;
@@ -5283,7 +5316,7 @@ function ProgramBuilder() {
             return;
         setFreestyleData((prev) => ({
             ...prev,
-            exercises: { ...prev.exercises, [exId]: prevSets.map((s) => ({ weight: s.weight || "", reps: s.reps || "" })) },
+            exercises: { ...prev.exercises, [exId]: copyPreviousSeries(prev.exercises[exId], prevSets) },
         }));
     }
     function getFreestyleTopWeightSeries(exId) {
@@ -5478,10 +5511,15 @@ function ProgramBuilder() {
                 const previous = canonicalByKey.get(key);
                 if (!previous) { canonicalByKey.set(key, item); return; }
                 const a = sessionQuality(previous), b = sessionQuality(item);
-                if ((b.hasPayload && !a.hasPayload) ||
+                const preferItem = (b.hasPayload && !a.hasPayload) ||
                     (b.hasPayload === a.hasPayload && b.setCount > a.setCount) ||
-                    (b.hasPayload === a.hasPayload && b.setCount === a.setCount && b.stamp >= a.stamp)) {
-                    canonicalByKey.set(key, item);
+                    (b.hasPayload === a.hasPayload && b.setCount === a.setCount && b.stamp >= a.stamp);
+                const preferred = preferItem ? item : previous;
+                const fallback = preferItem ? previous : item;
+                if (preferred.session?.date && Date.parse(preferred.session.date) === Date.parse(fallback.session?.date)) {
+                    canonicalByKey.set(key, { ...preferred, session: mergeExerciseSessions(fallback.session, preferred.session) });
+                } else if (preferItem) {
+                    canonicalByKey.set(key, preferred);
                 }
             });
             const mergedLog = [...canonicalByKey.values()];
@@ -6327,7 +6365,15 @@ function ProgramBuilder() {
                 const result = await Promise.race([window.storage.get(key, false), timeout]);
                 if (cancelled)
                     return;
-                let savedData = resetStaleCurrentSession(result?.value ? JSON.parse(result.value) : { previous: null, history: [], current: { date: null, exercises: {} } }, programStartDate);
+                const savedData = resetStaleCurrentSession(result?.value ? JSON.parse(result.value) : { previous: null, history: [], current: { date: null, exercises: {} } }, programStartDate);
+                const byTimestamp = new Map();
+                const addSession = session => {
+                    const timestamp = Date.parse(session?.date);
+                    if (Number.isFinite(timestamp) && session.exercises)
+                        byTimestamp.set(timestamp, mergeExerciseSessions(byTimestamp.get(timestamp), session));
+                };
+                addSession(savedData.previous);
+                (savedData.history || []).forEach(addSession);
                 // The canonical session store can repair an old/missing custom-session
                 // history. This is what keeps the Coach progression available after a
                 // GitHub/PWA update even when a legacy session journal was incomplete.
@@ -6335,49 +6381,27 @@ function ProgramBuilder() {
                     const storeRes = await window.storage.get("session-store", false);
                     const store = storeRes?.value ? JSON.parse(storeRes.value) : [];
                     if (Array.isArray(store)) {
-                        const canonicalHistory = store
+                        store
                             .filter(e => String(e?.dayIndex) === String(selectedDayIndex) && e?.status === "completed" &&
                                 e?.session?.date && isSessionInProgramCycle(e, programStartDate))
-                            .map(e => e.session)
-                            .filter(Boolean);
-                        const merged = [...(savedData.history || []), ...canonicalHistory];
-                        const byDate = new Map();
-                        merged.forEach(session => {
-                            const dk = localDateKey(session.date);
-                            if (!dk) return;
-                            const previous = byDate.get(dk);
-                            const count = Object.values(session.exercises || {}).reduce((n, rows) => n + (Array.isArray(rows) ? rows.length : 0), 0);
-                            const prevCount = previous ? Object.values(previous.exercises || {}).reduce((n, rows) => n + (Array.isArray(rows) ? rows.length : 0), 0) : -1;
-                            if (!previous || count >= prevCount) byDate.set(dk, session);
-                        });
-                        savedData = { ...savedData, history: [...byDate.values()].sort((a,b) => new Date(a.date) - new Date(b.date)), previous: [...byDate.values()].sort((a,b) => new Date(a.date) - new Date(b.date)).at(-1) || null };
+                            .forEach(entry => addSession(entry.session));
                     }
                 } catch (_) {}
-                const cycleStart = programStartDate ? new Date(programStartDate) : null;
-                const usableHistory = (savedData.history || []).filter(session => {
-                    const sessionDate = new Date(session.date);
-                    const belongsToCycle = !cycleStart || Number.isNaN(cycleStart.getTime()) || sessionDate >= cycleStart;
-                    return belongsToCycle && Object.values(session.exercises || {}).some(sets => (sets || []).some(set => Number(set?.reps) > 0 && (Number(set?.weight) > 0 || set?.reps)));
-                });
-                const seenDates = new Set();
-                const history = usableHistory.slice().reverse().filter(session => {
-                    const dateKey = session.date ? localDateKey(session.date) : `missing-${seenDates.size}`;
-                    if (seenDates.has(dateKey)) return false;
-                    seenDates.add(dateKey);
-                    return true;
-                }).reverse();
-                const cleanedData = { ...savedData, history, previous: history.at(-1) || null };
-                try { await window.storage.set(key, JSON.stringify(cleanedData), false); } catch (_) {}
+                const history = [...byTimestamp.values()]
+                    .filter(session => Object.values(session.exercises).some(sets => Array.isArray(sets) && sets.some(isRecordedExerciseSet)))
+                    .sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
+                const previous = history.filter(session => isSessionInProgramCycle({ session }, programStartDate)).at(-1) || null;
                 const sessions = await sharedHistory;
                 if (cancelled) return;
                 setExerciseSessions(sessions.length ? sessions : history);
                 setNow(Date.now());
-                setDayData(cleanedData);
+                setDayData({ ...savedData, history, previous });
                 setLoadedDayIndex(selectedDayIndex);
             }
             catch (e) {
+                const sessions = await sharedHistory.catch(() => []);
                 if (!cancelled) {
-                    setExerciseSessions([]);
+                    setExerciseSessions(sessions);
                     setDayData({ previous: null, history: [], current: { date: null, exercises: {} } });
                     setLoadedDayIndex(selectedDayIndex);
                 }
@@ -6541,7 +6565,7 @@ function ProgramBuilder() {
                     const data = JSON.parse(stored.value);
                     const sessionDate = last.session.date;
                     data.history = (data.history || []).filter((session) => session.date !== sessionDate);
-                    data.previous = data.history[data.history.length - 1] || null;
+                    data.previous = data.history.filter(session => isSessionInProgramCycle({ session }, programStartDate)).at(-1) || null;
                     await window.storage.set(key, JSON.stringify(data), false);
                 }
             }
@@ -6633,11 +6657,13 @@ function ProgramBuilder() {
         if (editingPrevious || !ex)
             return null;
         const previous = getExerciseHistory(exerciseSessions, ex).at(-1) || data?.previous;
-        const maintain = currentWeek === CYCLE_WEEKS ||
+        const fromPreviousCycle = previous?.date && programStartDate && Date.parse(previous.date) < Date.parse(programStartDate);
+        const maintain = fromPreviousCycle || currentWeek === CYCLE_WEEKS ||
             answers?.recovery === "faible" || recoveryModifier(todayRecovery).tone === "warn";
         const index = sessionExercises.findIndex(exercise => exercise.id === ex.id);
         const count = getCurrentDaySetPlan()[index] || 1;
-        return getSetTarget(ex, previous?.exercises?.[ex.id] || [], previous?.rpe, maintain, count);
+        const target = getSetTarget(ex, previous?.exercises?.[ex.id] || [], previous?.rpe, maintain, count);
+        return target && fromPreviousCycle ? { ...target, label: "Reprends tes charges et répétitions du cycle précédent" } : target;
     }
     function getExSets(exId, data = dayData) {
         const index = sessionExercises.findIndex((e) => e.id === exId);
@@ -6660,11 +6686,11 @@ function ProgramBuilder() {
         if (!prevSets.length)
             return;
         setDayData((prev) => {
-            const nextExercises = { ...prev.current.exercises };
-            nextExercises[exId] = prevSets.map((s) => ({ weight: s.weight || "", reps: s.reps || "" }));
+            const exercises = { ...prev.current.exercises,
+                [exId]: copyPreviousSeries(prev.current.exercises?.[exId], prevSets) };
             const nextData = {
                 ...prev,
-                current: { date: prev.current.date || new Date().toISOString(), updatedAt: new Date().toISOString(), exercises: nextExercises },
+                current: { ...prev.current, date: prev.current.date || new Date().toISOString(), updatedAt: new Date().toISOString(), exercises },
             };
             persist(nextData);
             return nextData;
@@ -8646,15 +8672,15 @@ function ProgramBuilder() {
                     React.createElement("span", null, `Lieu · ${SESSION_LOCATIONS[locationPlan.location]}`),
                     !draftHasWork && !editingPrevious && React.createElement("button", { type: "button", className: "mc-v12-btn",
                         onClick: changeSessionLocation }, "Changer le lieu")),
-                dayData.history?.length > 0 && !editingPrevious && (React.createElement("div", { className: "flex items-center justify-between" },
+                cycleDayCount > 0 && !editingPrevious && (React.createElement("div", { className: "flex items-center justify-between" },
                     React.createElement("div", { className: "flex items-center gap-1", style: { color: colors.accent, fontSize: 12, fontFamily: dataFont } },
                         React.createElement(Flame, { size: 13 }),
                         " ",
-                        dayData.history.length,
+                        cycleDayCount,
                         " s\u00E9ance",
-                        dayData.history.length > 1 ? "s" : "",
+                        cycleDayCount > 1 ? "s" : "",
                         " enregistr\u00E9e",
-                        dayData.history.length > 1 ? "s" : ""),
+                        cycleDayCount > 1 ? "s" : ""),
                     isDateInCurrentWeek(dayData.previous?.date)
                         ? React.createElement("button", { onClick: editPreviousSession, style: { fontFamily: dataFont, fontSize: 11, color: colors.muted, background: "transparent", border: `1px solid ${colors.border}` }, className: "px-2 py-1 rounded" }, "Modifier la derni\u00E8re s\u00E9ance")
                         : React.createElement("span", { style: { fontFamily: dataFont, fontSize: 10, color: colors.faint, textAlign: "right" } }, "Semaine pr\u00E9c\u00E9dente \u00B7 consultation seule"))),
@@ -8777,7 +8803,7 @@ function ProgramBuilder() {
                                 React.createElement("button", { onClick: () => addSet(ex.id), className: "px-2 py-1 rounded flex items-center gap-1", style: { fontFamily: displayFont, fontSize: 11, letterSpacing: "0.03em", color: colors.muted, background: "transparent", border: `1px dashed ${colors.border}` } },
                                     React.createElement(Plus, { size: 12 }),
                                     " S\u00E9rie"),
-                                getPrevSets(ex.id).length > 0 && (React.createElement("button", { onClick: () => fillFromPrevious(ex.id), className: "px-2 py-1 rounded flex items-center gap-1", style: { fontFamily: displayFont, fontSize: 11, letterSpacing: "0.03em", color: colors.muted, background: "transparent", border: `1px solid ${colors.border}` } },
+                                !editingPrevious && prevSets.length > 0 && (React.createElement("button", { onClick: () => fillFromPrevious(ex.id), className: "px-2 py-1 rounded flex items-center gap-1", style: { fontFamily: displayFont, fontSize: 11, letterSpacing: "0.03em", color: colors.muted, background: "transparent", border: `1px solid ${colors.border}` } },
                                     React.createElement(RotateCcw, { size: 12 }),
                                     " Comme la derni\u00E8re fois")),
                                 (() => {
