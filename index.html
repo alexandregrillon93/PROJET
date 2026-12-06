@@ -1118,7 +1118,7 @@ function getExerciseRest(exercise, answers = {}, isPrimary = false) {
 const CYCLE_WEEKS = 8;
 const CYCLE_EXERCISE_POLICY = {
     anchor: 'Les mouvements principaux restent stables pendant les 8 semaines pour suivre la charge, les reps et les PR.',
-    accessory: 'Les accessoires restent stables sur le cycle pour suivre la progression et garder la couverture hebdomadaire.',
+    accessory: 'Les accessoires alternent selon les variantes disponibles pour conserver la couverture et le volume prévus.',
     newCycle: 'À la génération d’un nouveau cycle, la sélection des variantes est recalculée selon le niveau, les portions, le matériel et les limitations.'
 };
 // Portions are deliberately rotated across the WEEK, not repeated blindly in
@@ -1379,7 +1379,7 @@ function getDayVolumePlan(day, answers = {}, week = 1) {
 }
 const coverageRotationCache = new WeakMap();
 function getProgramForWeek(program, answers, week) {
-    if (!program || program.length < 2 || program.length > 3 || week % 2 !== 0) return program;
+    if (!program?.length || week % 2 !== 0) return program;
     let byAnswers = coverageRotationCache.get(program);
     if (!byAnswers) {
         byAnswers = new WeakMap();
@@ -1387,9 +1387,61 @@ function getProgramForWeek(program, answers, week) {
     }
     if (!byAnswers.has(answers)) {
         const firstWeek = program.map(day => getDayVolumePlan(day, answers, 1));
-        byAnswers.set(answers, improveWeeklyCoverage(program, answers, { week: 2, preserveOrder: true, referencePlans: firstWeek }));
+        const coverageProgram = program.length >= 2 && program.length <= 3
+            ? improveWeeklyCoverage(program, answers, { week: 2, preserveOrder: true, referencePlans: firstWeek })
+            : program;
+        byAnswers.set(answers, coverageProgram.map((day, index) => {
+            if (day.exercises.some((ex, i) => ex.name !== program[index].exercises[i]?.name)) return day;
+            return rotateEquivalentAccessory(day, answers);
+        }));
     }
     return byAnswers.get(answers);
+}
+function rotateEquivalentAccessory(day, answers) {
+    const limitations = (answers.limitations || []).filter(value => value !== "aucune");
+    const names = new Set(day.exercises.map(ex => ex.name));
+    const manual = hasManualSupersets(day, answers.training_style);
+    const signature = ex => {
+        const volume = {};
+        addMuscleVolume(volume, ex, 1);
+        const portions = getStatMuscleTargets(ex).map(({ category, portion }) => [category, portion]).sort();
+        return JSON.stringify([portions, Object.keys(volume).sort()]);
+    };
+    // Check every even week because selection and series counts change over the cycle.
+    const evenWeeks = [2, 4, 6, 8];
+    const plans = evenWeeks.map(week => getDayVolumePlan(day, answers, week));
+    const minutes = (day, plan) => estimateSessionMinutes(
+        { ...day, exercises: withPlannedSets(plan.exercises, plan.sets, answers) }, answers, plan.supersets);
+    const baselineMinutes = plans.map(plan => minutes(day, plan));
+    for (const index of plans[0].exerciseIndices) {
+        const current = day.exercises[index];
+        if (index === 0 || current.manualSwap || current.isRenforcement || isStableAnchorExercise(current) ||
+            isAdvancedMovement(current) || (manual && getGroupForIndex(day.supersets, index))) continue;
+        const currentTargets = signature(current);
+        const candidates = filterPool(current.category, answers.equip, limitations, answers.level);
+        for (const candidate of candidates) {
+            if (names.has(candidate.name) || isStableAnchorExercise(candidate) || isAdvancedMovement(candidate)) continue;
+            const replacement = withId({
+                ...candidate, category: current.category, target: current.target, rest: current.rest,
+                isCoverageAccessory: current.isCoverageAccessory, variantOf: current.id,
+            });
+            if (signature(replacement) !== currentTargets ||
+                maxSetsPerExercise(replacement, answers) !== maxSetsPerExercise(current, answers) ||
+                getExerciseRepRange(replacement, answers.goal, answers.level) !==
+                getExerciseRepRange(current, answers.goal, answers.level)) continue;
+            const exercises = day.exercises.slice();
+            exercises[index] = replacement;
+            const next = { ...day, exercises };
+            const preservesPlan = evenWeeks.every((week, i) => {
+                const plan = getDayVolumePlan(next, answers, week);
+                return plan.exerciseIndices.join() === plans[i].exerciseIndices.join() &&
+                    plan.sets.join() === plans[i].sets.join() &&
+                    minutes(next, plan) <= baselineMinutes[i];
+            });
+            if (preservesPlan) return next;
+        }
+    }
+    return day;
 }
 function getCycleReferenceSeries(program, answers) {
     const references = [1, 2].map(week => (getProgramForWeek(program, answers, week) || [])
@@ -1409,7 +1461,8 @@ function getWeeklyDayPlans(program, answers, week, adjustment) {
         plans.forEach((plan, dayIndex) => {
             const previous = previousPlans[dayIndex];
             plan.sets = plan.sets.map((sets, index) => {
-                const sameExercise = previous.exercises.findIndex(ex => ex.id === plan.exercises[index].id);
+                const current = plan.exercises[index];
+                const sameExercise = previous.exercises.findIndex(ex => ex.id === (current.variantOf || current.id));
                 if (sameExercise < 0) return Math.min(sets, 2);
                 const previousSets = previous.sets[sameExercise];
                 const exerciseCap = previousSets > 2 ? previousSets - 1 : previousSets;
@@ -6716,8 +6769,8 @@ function ProgramBuilder() {
                 React.createElement("div", { style: { color: colors.faint, fontSize: 10, marginTop: 8 } },
                     "Séries prévues pour toute la semaine. Le cycle monte jusqu’en S6, se stabilise en S7 et s’allège en S8. La récupération et les plafonds peuvent limiter la montée."),
                 React.createElement("div", { className: "mc-v12-muted mt-1" }, `S${coachStatus.week} · ${coachStatus.label}. ${coachStatus.note}`),
-                program.length <= 3 && React.createElement("div", { className: "mc-v12-muted mt-1" },
-                    "Les variantes alternent d’une semaine à l’autre quand elles complètent la couverture."),
+                React.createElement("div", { className: "mc-v12-muted mt-1" },
+                    "Les accessoires alternent chaque semaine quand une variante compatible est disponible."),
                 currentVolumePlan.adjustment && React.createElement("div", { className: "mc-v12-muted mt-1" },
                     `${currentVolumePlan.adjustment.name} · ${currentVolumePlan.adjustment.delta > 0 ? "+1 série après trois performances stables" : "−1 série après deux séances à l’échec"}`)),
             (() => {
