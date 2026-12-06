@@ -710,10 +710,138 @@ const POOL = {
         { name: "Face pull léger (élastique)", equip: "basic", subgroup: "Posture / haut du dos", cue: "Tire vers le visage, coudes hauts, charge légère", implement: "band" },
     ],
 };
+const ADDITIONAL_EXERCISES = {
+    "Pectoraux": [
+        { name: "Développé incliné debout à l’élastique", equip: "basic", portion: "Haut des pectoraux", cue: "Pousse en diagonale vers le haut depuis un ancrage bas", implement: "band", beginner: true },
+        { name: "Pompes pieds surélevés", equip: "basic", portion: "Haut des pectoraux", cue: "Pieds sur un support stable, poitrine entre les mains", implement: "bodyweight", riskTags: ["epaules"], advanced: true },
+        { name: "Écarté incliné sur banc à la poulie", equip: "full", portion: "Haut des pectoraux", cue: "Rapproche les mains au-dessus du haut de la poitrine", beginner: true },
+        { name: "Développé debout à l’élastique autour du dos", equip: "basic", portion: "Milieu des pectoraux", cue: "Passe l’élastique derrière les omoplates et pousse devant toi", implement: "band", beginner: true },
+        { name: "Pompes au mur", equip: "basic", portion: "Milieu des pectoraux", cue: "Approche la poitrine du mur en gardant le corps aligné", implement: "bodyweight", beginner: true },
+        { name: "Développé au sol prise neutre", equip: "basic", portion: "Milieu des pectoraux", cue: "Garde les paumes face à face et marque une pause au sol", implement: "dumbbell", beginner: true },
+        { name: "Écarté descendant à l’élastique", equip: "basic", portion: "Bas des pectoraux", cue: "Ancrage haut, ramène les mains vers le bas du sternum", implement: "band", beginner: true },
+        { name: "Pompes mains sur support haut", equip: "basic", portion: "Bas des pectoraux", cue: "Prends appui sur un support stable et descends la poitrine entre les mains", implement: "bodyweight", beginner: true },
+        { name: "Presse décliné à la machine convergente", equip: "full", portion: "Bas des pectoraux", cue: "Pousse vers l’avant et le bas, les épaules contre le dossier", beginner: true },
+    ],
+    "Dos": [
+        { name: "Tirage grand dorsal à genoux à l’élastique", equip: "basic", portion: "Grand dorsal / largeur", cue: "Ancrage haut, amène le coude vers la hanche", implement: "band", beginner: true },
+        { name: "Pull-over haltère au sol", equip: "basic", portion: "Grand dorsal / largeur", cue: "Coudes légèrement fléchis, ramène la charge au-dessus de la poitrine", implement: "dumbbell", riskTags: ["epaules"], beginner: true },
+        { name: "Tirage vertical unilatéral à la machine", equip: "full", portion: "Grand dorsal / largeur", cue: "Ramène le coude vers les côtes sans tourner le buste", beginner: true },
+        { name: "Rowing assis à l’élastique", equip: "basic", portion: "Milieu / épaisseur du dos", cue: "Élastique autour des pieds, tire vers les côtes", implement: "band", beginner: true },
+        { name: "Rowing haltères poitrine sur banc incliné", equip: "basic", portion: "Milieu / épaisseur du dos", cue: "Presse le buste contre le banc et tire les coudes en arrière", implement: "dumbbell", beginner: true },
+        { name: "Tirage coudes au sol", equip: "basic", portion: "Milieu / épaisseur du dos", cue: "Allongé sur le dos, presse les coudes dans le sol et décolle légèrement le haut du dos", implement: "bodyweight", beginner: true },
+        { name: "Relevé de buste court au sol", equip: "basic", portion: "Lombaires", cue: "Garde le regard au sol et soulève légèrement le sternum", implement: "bodyweight", riskTags: ["dos"], beginner: true },
+        { name: "Good morning à l’élastique", equip: "basic", portion: "Lombaires", cue: "Élastique sous les pieds et sur le haut du dos, recule les hanches", implement: "band", riskTags: ["dos"], advanced: true },
+        { name: "Extension lombaire à la machine assise", equip: "full", portion: "Lombaires", cue: "Déroule une amplitude courte et contrôlée", riskTags: ["dos"], beginner: true },
+    ],
+    "Épaules": [
+        { name: "Élévation frontale unilatérale à l’élastique", equip: "basic", portion: "Deltoïde antérieur", cue: "Monte le bras devant toi jusqu’à hauteur d’épaule", implement: "band", riskTags: ["epaules"], beginner: true },
+        { name: "Pompes en V mains surélevées", equip: "basic", portion: "Deltoïde antérieur", cue: "Sur un support stable, garde les hanches hautes et plie les coudes", implement: "bodyweight", riskTags: ["epaules"], advanced: true },
+        { name: "Élévation frontale avec corde à la poulie basse", equip: "full", portion: "Deltoïde antérieur", cue: "Monte la corde devant toi sans basculer le buste", riskTags: ["epaules"], beginner: true },
+        { name: "Élévation latérale debout à l’élastique", equip: "basic", portion: "Deltoïde latéral", cue: "Pied sur la bande, monte le bras de côté avec le coude souple", implement: "band", riskTags: ["epaules"], beginner: true },
+        { name: "Élévation latérale assise aux haltères", equip: "basic", portion: "Deltoïde latéral", cue: "Soulève les haltères sur les côtés sans élan", implement: "dumbbell", riskTags: ["epaules"], beginner: true },
+        { name: "Élévation latérale à la machine", equip: "full", portion: "Deltoïde latéral", cue: "Place les coudes sur les coussins et lève-les de côté", riskTags: ["epaules"], beginner: true },
+        { name: "Oiseau debout à l’élastique", equip: "basic", portion: "Deltoïde postérieur", cue: "Ancre à hauteur de poitrine et ouvre les bras vers l’arrière", implement: "band", riskTags: ["epaules"], beginner: true },
+        { name: "Oiseau au sol bras en T", equip: "basic", portion: "Deltoïde postérieur", cue: "Allongé sur le ventre, décolle les bras tendus sur les côtés", implement: "bodyweight", beginner: true },
+        { name: "Oiseau haltères poitrine sur banc", equip: "basic", portion: "Deltoïde postérieur", cue: "Buste appuyé, ouvre les bras avec les coudes souples", implement: "dumbbell", riskTags: ["epaules"], beginner: true },
+    ],
+    "Jambes": [
+        { name: "Squat à l’élastique sous les pieds", equip: "basic", portion: "Quadriceps — global", cue: "Tiens la bande aux épaules et descends entre les hanches", implement: "band", riskTags: ["genoux"], beginner: true },
+        { name: "Assis-debout sur chaise", equip: "basic", portion: "Quadriceps — global", cue: "Effleure une chaise stable puis remonte sans élan", implement: "bodyweight", beginner: true },
+        { name: "Squat arrière barre haute", equip: "basic", portion: "Quadriceps — global", cue: "Barre sur les trapèzes, garde le milieu du pied en appui", implement: "barbell", riskTags: ["genoux"], advanced: true },
+        { name: "Extension de genou assise à l’élastique", equip: "basic", portion: "Quadriceps — isolation", cue: "Ancre derrière la chaise et tends le genou sans élan", implement: "band", beginner: true },
+        { name: "Extension de genou assise sans charge", equip: "basic", portion: "Quadriceps — isolation", cue: "Tends une jambe et marque une pause en haut", implement: "bodyweight", beginner: true },
+        { name: "Contraction du quadriceps sur serviette", equip: "basic", portion: "Quadriceps — isolation", cue: "Jambe allongée, écrase une serviette roulée avec l’arrière du genou", implement: "bodyweight", beginner: true },
+    ],
+    "Ischios/Fessiers": [
+        { name: "Leg curl debout à l’élastique", equip: "basic", portion: "Ischio-jambiers", cue: "Ancrage bas devant toi, ramène le talon vers la fesse", implement: "band", beginner: true },
+        { name: "Leg curl glissé sur serviette", equip: "basic", portion: "Ischio-jambiers", cue: "Talons sur une serviette, ramène-les vers les fesses en gardant les hanches hautes", implement: "bodyweight", beginner: true },
+        { name: "Soulevé de terre roumain aux haltères", equip: "basic", portion: "Ischio-jambiers", cue: "Recule les hanches avec les haltères proches des jambes", implement: "dumbbell", riskTags: ["dos"], beginner: true },
+        { name: "Pont fessier avec élastique sur le bassin", equip: "basic", portion: "Fessiers — grand fessier", cue: "Tiens les extrémités au sol et monte le bassin", implement: "band", beginner: true },
+        { name: "Pont fessier unilatéral au sol", equip: "basic", portion: "Fessiers — grand fessier", cue: "Pousse dans un talon et garde le bassin de niveau", implement: "bodyweight", beginner: true },
+        { name: "Hip thrust avec haltère sur le bassin", equip: "basic", portion: "Fessiers — grand fessier", cue: "Appuie les omoplates sur un banc stable et monte les hanches", implement: "dumbbell", beginner: true },
+    ],
+    "Biceps": [
+        { name: "Curl à l’élastique ancré derrière soi", equip: "basic", portion: "Biceps — longue portion", cue: "Garde le coude légèrement en arrière et fléchis le bras", implement: "band", beginner: true },
+        { name: "Curl auto-résisté coude en arrière", equip: "basic", portion: "Biceps — longue portion", cue: "Avec l’autre main, oppose une résistance au poignet de façon progressive", implement: "bodyweight", beginner: true },
+        { name: "Curl à la poulie basse dos à la machine", equip: "full", portion: "Biceps — longue portion", cue: "Garde le coude légèrement derrière le buste", beginner: true },
+        { name: "Curl pupitre improvisé à l’élastique", equip: "basic", portion: "Biceps — courte portion", cue: "Assis, cale le coude contre la cuisse et fléchis le bras", implement: "band", beginner: true },
+        { name: "Curl auto-résisté coude devant le buste", equip: "basic", portion: "Biceps — courte portion", cue: "Retire progressivement la pression de la main opposée pendant la remontée", implement: "bodyweight", beginner: true },
+        { name: "Curl pupitre unilatéral à la machine", equip: "full", portion: "Biceps — courte portion", cue: "Garde le bras contre le coussin pendant la flexion", beginner: true },
+        { name: "Curl marteau à l’élastique sous les pieds", equip: "basic", portion: "Brachial", cue: "Garde les pouces vers le haut et les coudes près des côtes", implement: "band", beginner: true },
+        { name: "Curl marteau auto-résisté", equip: "basic", portion: "Brachial", cue: "Main en prise neutre, oppose une résistance avec l’autre main", implement: "bodyweight", beginner: true },
+        { name: "Curl marteau à la corde sur banc incliné", equip: "full", portion: "Brachial", cue: "Garde les paumes face à face en fléchissant les coudes", beginner: true },
+    ],
+    "Triceps": [
+        { name: "Extension triceps au-dessus de la tête à l’élastique", equip: "basic", portion: "Triceps — longue portion", cue: "Ancre bas et tends les coudes au-dessus de la tête", implement: "band", riskTags: ["epaules"], beginner: true },
+        { name: "Extension triceps mains au mur", equip: "basic", portion: "Triceps — longue portion", cue: "Coudes pointés devant, amène le front vers les mains puis repousse", implement: "bodyweight", beginner: true },
+        { name: "Extension triceps couchée aux haltères derrière la tête", equip: "basic", portion: "Triceps — longue portion", cue: "Fléchis les coudes et guide les haltères derrière la tête", implement: "dumbbell", riskTags: ["epaules"], beginner: true },
+        { name: "Pushdown triceps à l’élastique", equip: "basic", portion: "Triceps — portion latérale", cue: "Ancrage haut, tends les bras et garde les coudes près du corps", implement: "band", beginner: true },
+        { name: "Pompes serrées sur les genoux", equip: "basic", portion: "Triceps — portion latérale", cue: "Mains sous les épaules et coudes proches du buste", implement: "bodyweight", beginner: true },
+        { name: "Pushdown unilatéral à la poulie en pronation", equip: "full", portion: "Triceps — portion latérale", cue: "Pousse la poignée vers le sol, paume tournée vers le bas", beginner: true },
+        { name: "Pushdown prise inversée à l’élastique", equip: "basic", portion: "Triceps — portion médiale", cue: "Ancrage haut, tends les coudes avec les paumes vers le haut", implement: "band", beginner: true },
+        { name: "Extension triceps auto-résistée", equip: "basic", portion: "Triceps — portion médiale", cue: "Bras près des côtes, tends le coude contre la pression de l’autre main", implement: "bodyweight", beginner: true },
+        { name: "Extension triceps à la poulie basse prise inversée", equip: "full", portion: "Triceps — portion médiale", cue: "Debout penché, stabilise le bras et tends le coude paume vers le haut", beginner: true },
+    ],
+    "Mollets": [
+        { name: "Extension de cheville assise jambe tendue à l’élastique", equip: "basic", portion: "Gastrocnémien", cue: "Bande sous l’avant-pied, pousse la pointe en gardant le genou tendu", implement: "band", beginner: true },
+        { name: "Élévation mollet unilatérale sur sol plat", equip: "basic", portion: "Gastrocnémien", cue: "Tiens un support pour l’équilibre et monte sur la pointe", implement: "bodyweight", beginner: true },
+        { name: "Mollets jambes tendues à la presse", equip: "full", portion: "Gastrocnémien", cue: "Place l’avant-pied en appui et fléchis les chevilles sous contrôle", beginner: true },
+        { name: "Extension de cheville genou fléchi à l’élastique", equip: "basic", portion: "Soléaire", cue: "Assis genou fléchi, pousse l’avant-pied contre la bande", implement: "band", beginner: true },
+        { name: "Élévation mollets debout genoux fléchis", equip: "basic", portion: "Soléaire", cue: "Garde les genoux fléchis pendant toute la montée", implement: "bodyweight", beginner: true },
+        { name: "Élévation mollet unilatérale assise avec haltère", equip: "basic", portion: "Soléaire", cue: "Pose l’haltère sur la cuisse et soulève le talon", implement: "dumbbell", beginner: true },
+    ],
+    "Core": [
+        { name: "Crunch à genoux à l’élastique", equip: "basic", portion: "Grand droit", cue: "Ancrage haut, rapproche les côtes du bassin", implement: "band", beginner: true },
+        { name: "Crunch inversé genoux fléchis", equip: "basic", portion: "Grand droit", cue: "Ramène le bassin vers les côtes sans balancer les jambes", implement: "bodyweight", beginner: true },
+        { name: "Crunch assis à la machine", equip: "full", portion: "Grand droit", cue: "Enroule le buste sans tirer avec les bras", beginner: true },
+        { name: "Woodchop ascendant à l’élastique", equip: "basic", portion: "Obliques", cue: "Ancrage bas, guide les mains en diagonale vers le haut", implement: "band", beginner: true },
+        { name: "Crunch oblique couché sur le côté", equip: "basic", portion: "Obliques", cue: "Rapproche doucement les côtes de la hanche", implement: "bodyweight", beginner: true },
+        { name: "Maintien valise statique", equip: "basic", portion: "Obliques", cue: "Tiens un haltère d’un côté et reste droit", implement: "dumbbell", beginner: true, isTime: true },
+        { name: "Dead bug avec tirage fixe à l’élastique", equip: "basic", portion: "Transverse / stabilité", cue: "Tiens la bande en tension et tends les jambes à tour de rôle", implement: "band", beginner: true },
+        { name: "Planche sur les avant-bras et les genoux", equip: "basic", portion: "Transverse / stabilité", cue: "Garde les côtes rentrées et respire régulièrement", implement: "bodyweight", beginner: true, isTime: true },
+        { name: "Pallof press debout à la poulie", equip: "full", portion: "Transverse / stabilité", cue: "Tends les bras devant toi face à la résistance latérale", beginner: true },
+    ],
+    "Trapèzes": [
+        { name: "Shrug debout à l’élastique", equip: "basic", portion: "Trapèze supérieur", cue: "Debout sur la bande, monte les épaules verticalement", implement: "band", beginner: true },
+        { name: "Shrug assis aux haltères", equip: "basic", portion: "Trapèze supérieur", cue: "Monte les épaules sans prendre d’élan avec le buste", implement: "dumbbell", beginner: true },
+        { name: "Shrug à la machine debout", equip: "full", portion: "Trapèze supérieur", cue: "Laisse les bras longs et élève les épaules", beginner: true },
+        { name: "Pull-apart horizontal à l’élastique", equip: "basic", portion: "Trapèze moyen", cue: "Ouvre les bras à hauteur de poitrine et rapproche les omoplates", implement: "band", beginner: true },
+        { name: "Rétraction des omoplates au sol bras en T", equip: "basic", portion: "Trapèze moyen", cue: "Sur le ventre, rapproche les omoplates avant de décoller les bras", implement: "bodyweight", beginner: true },
+        { name: "Rétraction des omoplates avec haltères sur banc incliné", equip: "basic", portion: "Trapèze moyen", cue: "Buste calé, rapproche les omoplates sans plier les coudes", implement: "dumbbell", beginner: true },
+        { name: "Élévation en Y à l’élastique ancré bas", equip: "basic", portion: "Trapèze inférieur", cue: "Écarte les mains en Y avec une tension légère", implement: "band", riskTags: ["epaules"], beginner: true },
+        { name: "Élévation en Y au sol", equip: "basic", portion: "Trapèze inférieur", cue: "Sur le ventre, décolle les bras en diagonale sans cambrer", implement: "bodyweight", beginner: true },
+        { name: "Élévation en Y unilatérale à la poulie basse", equip: "full", portion: "Trapèze inférieur", cue: "Guide le bras vers le haut en diagonale", riskTags: ["epaules"], beginner: true },
+    ],
+    "Avant-bras": [
+        { name: "Flexion du poignet avec élastique", equip: "basic", portion: "Fléchisseurs du poignet", cue: "Avant-bras sur la cuisse, fléchis le poignet paume en haut", implement: "band", beginner: true },
+        { name: "Flexion du poignet auto-résistée", equip: "basic", portion: "Fléchisseurs du poignet", cue: "Oppose une pression de l’autre main à la flexion", implement: "bodyweight", beginner: true },
+        { name: "Flexion du poignet à la poulie basse", equip: "full", portion: "Fléchisseurs du poignet", cue: "Avant-bras posé, ramène la paume vers toi", beginner: true },
+        { name: "Extension du poignet avec élastique", equip: "basic", portion: "Extenseurs du poignet", cue: "Avant-bras sur la cuisse, lève le dos de la main", implement: "band", beginner: true },
+        { name: "Extension du poignet auto-résistée", equip: "basic", portion: "Extenseurs du poignet", cue: "Lève le dos de la main contre la pression de l’autre main", implement: "bodyweight", beginner: true },
+        { name: "Extension du poignet à la poulie basse", equip: "full", portion: "Extenseurs du poignet", cue: "Avant-bras posé et paume en bas, étends le poignet", beginner: true },
+        { name: "Curl inversé à l’élastique", equip: "basic", portion: "Brachio-radial", cue: "Garde les paumes en bas et les poignets droits", implement: "band", beginner: true },
+        { name: "Curl inversé unilatéral aux haltères", equip: "basic", portion: "Brachio-radial", cue: "Paume vers le sol, fléchis le coude sans casser le poignet", implement: "dumbbell", beginner: true },
+        { name: "Curl inversé à la barre droite de poulie", equip: "full", portion: "Brachio-radial", cue: "Fléchis les coudes avec les paumes orientées vers le bas", beginner: true },
+        { name: "Maintien de prise avec élastique sous les pieds", equip: "basic", portion: "Prise / avant-bras", cue: "Serre la bande, bras longs le long du corps", implement: "band", beginner: true, isTime: true },
+        { name: "Pince de têtes d’haltère", equip: "basic", portion: "Prise / avant-bras", cue: "Pince une tête d’haltère légère et garde le poignet neutre", implement: "dumbbell", beginner: true, isTime: true },
+        { name: "Maintien de barre en double pronation", equip: "basic", portion: "Prise / avant-bras", cue: "Paumes vers toi, tiens la barre bras tendus", implement: "barbell", beginner: true, isTime: true },
+    ],
+    "Adducteurs/Abducteurs": [
+        { name: "Adduction de hanche debout à l’élastique", equip: "basic", portion: "Adducteurs", cue: "Ancrage latéral bas, ramène la jambe vers la ligne du corps", implement: "band", beginner: true },
+        { name: "Adduction allongée sur le côté", equip: "basic", portion: "Adducteurs", cue: "Jambe du dessus en appui devant, soulève la jambe du dessous", implement: "bodyweight", beginner: true },
+        { name: "Adduction debout à la poulie basse", equip: "full", portion: "Adducteurs", cue: "Amène la jambe vers l’intérieur en tenant le montant", beginner: true },
+        { name: "Abduction assise avec mini-bande", equip: "basic", portion: "Abducteurs / moyen fessier", cue: "Bande au-dessus des genoux, ouvre les jambes sans bouger le buste", implement: "band", beginner: true },
+        { name: "Abduction de hanche allongée sur le côté", equip: "basic", portion: "Abducteurs / moyen fessier", cue: "Monte la jambe du dessus en gardant le bassin empilé", implement: "bodyweight", beginner: true },
+        { name: "Abduction debout à la poulie basse", equip: "full", portion: "Abducteurs / moyen fessier", cue: "Éloigne la jambe sur le côté sans pencher le tronc", beginner: true },
+        { name: "Planche de Copenhague sur le genou", equip: "basic", portion: "Adducteurs / stabilité", cue: "Genou sur un support stable, soulève le bassin", implement: "bodyweight", riskTags: ["genoux"], advanced: true, isTime: true },
+        { name: "Maintien adducteurs sur coussin", equip: "basic", portion: "Adducteurs / stabilité", cue: "Allongé, presse un coussin entre les genoux et respire", implement: "bodyweight", beginner: true, isTime: true },
+        { name: "Maintien d’adduction debout à l’élastique", equip: "basic", portion: "Adducteurs / stabilité", cue: "Bande ancrée sur le côté, tiens la jambe près de l’axe du corps", implement: "band", beginner: true, isTime: true },
+    ],
+};
 // Normalize the complete exercise library once. Existing subgroup labels remain visible;
 // portion is the stable field consumed by the statistics/program engine later.
 Object.keys(POOL).forEach((category) => {
-    POOL[category] = POOL[category].map((ex) => ({
+    POOL[category] = [...POOL[category], ...(ADDITIONAL_EXERCISES[category] || [])].map((ex) => ({
         ...ex,
         category,
         portion: ex.portion || classifyPortion(category, ex.subgroup || "", ex.name || "")
@@ -725,6 +853,7 @@ const EQUIP_LABELS = {
     basic: "Haltères et barre",
     dumbbell: "Haltères uniquement",
     barbell: "Barre + disques",
+    band: "Élastiques et poids du corps",
     bodyweight: "Poids du corps uniquement",
 };
 const GOAL_SCHEMES = {
@@ -997,16 +1126,16 @@ function withId(ex) {
     const portion = ex.portion || classifyPortion(ex.category || "", ex.subgroup || "", ex.name || "");
     return { ...ex, portion, id: `${slugify(ex.category || "exercice")}-${slugify(ex.name)}` };
 }
-// equipFilter values: 'full' (anything), 'basic' (any free weight, legacy/broad),
-// 'dumbbell', 'barbell', 'bodyweight' (precise — only that implement + bodyweight/band fallbacks).
 function allowedImplements(equipFilter) {
     switch (equipFilter) {
         case "dumbbell":
             return ["dumbbell", "bodyweight", "band"];
         case "barbell":
             return ["barbell", "bodyweight", "band"];
-        case "bodyweight":
+        case "band":
             return ["bodyweight", "band"];
+        case "bodyweight":
+            return ["bodyweight"];
         case "basic":
             return ["dumbbell", "barbell", "bodyweight", "band"];
         default:
@@ -1026,7 +1155,7 @@ function filterPool(group, equipFilter, limitations, level, allowAdvanced = true
         if (equipFilter !== "full") {
             if (e.equip !== "basic")
                 return false;
-            if (allowed && e.implement && !allowed.includes(e.implement))
+            if (allowed && !allowed.includes(e.implement))
                 return false;
         }
         if (limitations && limitations.length && e.riskTags?.some((t) => limitations.includes(t)))
@@ -1034,7 +1163,7 @@ function filterPool(group, equipFilter, limitations, level, allowAdvanced = true
         if (level === "debutant") {
             if (e.advanced)
                 return false;
-            if (beginnerAllowed && !beginnerAllowed.has(e.name))
+            if (beginnerAllowed && !e.beginner && !beginnerAllowed.has(e.name))
                 return false;
         }
         if (level === "intermediaire" && isAdvancedMovement(e))
@@ -3178,6 +3307,7 @@ const STEPS = [
             { value: "basic", label: "Haltères et barre" },
             { value: "dumbbell", label: "Haltères uniquement" },
             { value: "barbell", label: "Barre + disques uniquement" },
+            { value: "band", label: "Élastiques et poids du corps" },
             { value: "bodyweight", label: "Poids du corps uniquement" },
         ],
     },
