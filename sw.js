@@ -1,4 +1,4 @@
-const CACHE='muscu-coach-pro-v22';
+const CACHE='muscu-coach-pro-v23';
 const APP_SHELL=['./','./index.html','./manifest.json','./icon-192.png','./icon-512.png','./react.production.min.js','./react-dom.production.min.js','./tailwindcss.js','./data-validation.js'];
 
 self.addEventListener('install', event => {
