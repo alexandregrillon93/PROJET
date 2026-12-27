@@ -17,6 +17,7 @@ Les données sont conservées dans le navigateur de l’appareil. Pour les trans
 
 ## Suivi et sauvegardes
 
+- La progression en 8 semaines dépend des séances validées : une période sans aucune séance programmée terminée ne fait pas augmenter la difficulté. Le programme reste sur la même semaine active jusqu’à la prochaine séance.
 - Le tableau de bord estime la couverture des portions musculaires sur les deux semaines à venir, rotation des exercices incluse. Cette prévision ne remplace pas le suivi des séances réellement terminées.
 - Hors semaine de deload, chaque exercice prévoit au moins 2 séries ; le programme ajuste le volume restant pour tenir compte de la durée de séance choisie.
 - Exporte régulièrement une sauvegarde JSON depuis **Profil** ou **Stats**. La restauration remplace les données présentes sur l’appareil et demande une confirmation.

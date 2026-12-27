@@ -58,6 +58,22 @@
   report('brouillon de la semaine en cours conservé', app.resetStaleCurrentSession(currentDraft) === currentDraft);
   const timedDraft = { current: { date: monday.toISOString(), startedAt: '2026-10-22T10:15:00.000Z', exercises: {} } };
   report('horodatage de départ conservé avec le brouillon de séance', app.resetStaleCurrentSession(timedDraft).current.startedAt === timedDraft.current.startedAt);
+  const progressionStart = new Date(2026, 0, 5, 12, 0, 0);
+  const progressionDate = new Date(2026, 0, 20, 12, 0, 0);
+  report('cycle bloqué sur la même semaine quand aucune séance n’est faite',
+    app.activeCycleWeekNumber(progressionStart.toISOString(), [], progressionDate) === 1);
+  const activePeriodSession = {
+    date: '2026-01-08',
+    cycleStart: progressionStart.toISOString(),
+    dayIndex: 0,
+    status: 'completed',
+  };
+  report('cycle toujours bloqué dans la période où la première séance vient d’être faite',
+    app.activeCycleWeekNumber(progressionStart.toISOString(), [activePeriodSession], new Date(2026, 0, 11, 12)) === 1);
+  report('cycle avance après une période de sept jours avec une séance',
+    app.activeCycleWeekNumber(progressionStart.toISOString(), [activePeriodSession], new Date(2026, 0, 13, 12)) === 2);
+  report('séance libre ne fait pas avancer le programme',
+    app.activeCycleWeekNumber(progressionStart.toISOString(), [{ ...activePeriodSession, dayIndex: 'freestyle' }], progressionDate) === 1);
   report('chronomètre affiché au format heures, minutes et secondes', app.formatSessionElapsedTime(3661) === '01:01:01' && app.formatSessionElapsedTime(59) === '00:00:59');
   const rotationAnswers = { equip: 'full', level: 'confirme', limitations: [] };
   const rotationProgram = [

@@ -4296,8 +4296,8 @@ function getWeeklyExerciseImprovements(history, startKey, endKey) {
             ? [{ name: exercise.name, detail: `+${Number((latest.weight - previous.weight).toFixed(2))} kg` }] : [];
     });
 }
-function isDeloadWeek(startDateIso) {
-    return weekNumber(startDateIso) === CYCLE_WEEKS;
+function isDeloadWeek(startDateIso, trainingLog = []) {
+    return activeCycleWeekNumber(startDateIso, trainingLog) === CYCLE_WEEKS;
 }
 function formatTime(totalSeconds) {
     const s = Math.max(0, totalSeconds);
@@ -4315,15 +4315,39 @@ function exerciseInstructions(ex) {
     const errors = ['Ne sacrifie pas l’amplitude pour charger plus lourd.', 'Évite les mouvements brusques et garde le contrôle.', 'Arrête la série si la technique se dégrade nettement.'];
     return { setup, movement, breathing, errors };
 }
-function weekNumber(startDateIso) {
+function weekNumber(startDateIso, asOf = new Date()) {
     if (!startDateIso)
         return 1;
     const start = new Date(startDateIso);
     if (!Number.isFinite(+start)) return 1;
-    const now = new Date();
+    const now = asOf instanceof Date ? asOf : new Date(asOf);
+    if (!Number.isFinite(+now)) return 1;
     const localDay = date => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
     const diffDays = (localDay(now) - localDay(start)) / 86400000;
     return Math.max(1, Math.floor(diffDays / 7) + 1);
+}
+function activeCycleWeekNumber(startDateIso, trainingLog = [], asOf = new Date()) {
+    const calendarWeek = weekNumber(startDateIso, asOf);
+    if (calendarWeek <= 1 || !startDateIso) return 1;
+    const start = new Date(startDateIso);
+    if (!Number.isFinite(+start)) return 1;
+    const completed = (trainingLog || [])
+        .filter(entry => entry?.status === "completed" && String(entry.dayIndex) !== "freestyle" &&
+            isSessionInProgramCycle(entry, startDateIso))
+        .map(entry => {
+            const raw = entry.date || entry.session?.date;
+            const date = raw && /^\d{4}-\d{2}-\d{2}$/.test(String(raw))
+                ? new Date(`${raw}T12:00:00`)
+                : new Date(raw);
+            return Number.isFinite(+date) ? date : null;
+        })
+        .filter(Boolean);
+    let activeWeek = 1;
+    for (let period = 1; period < calendarWeek; period++) {
+        const { monday, sunday } = cycleWeekRange(startDateIso, period);
+        if (completed.some(date => date >= monday && date <= sunday)) activeWeek++;
+    }
+    return activeWeek;
 }
 function last7DaysStatus(trainingLog) {
     const days = [];
@@ -5185,7 +5209,8 @@ function ProgramBuilder() {
     const sessionElapsedSeconds = sessionStartedAt
         ? Math.max(0, Math.floor(((sessionPausedAt ? new Date(sessionPausedAt).getTime() : now) - new Date(sessionStartedAt).getTime()) / 1000))
         : 0;
-    const currentWeek = Math.min(CYCLE_WEEKS, weekNumber(programStartDate));
+    const currentWeekNumber = activeCycleWeekNumber(programStartDate, trainingLog);
+    const currentWeek = Math.min(CYCLE_WEEKS, currentWeekNumber);
     const cyclePlan = useMemo(() => Array.from({ length: CYCLE_WEEKS }, (_, index) => {
         const week = index + 1;
         const adjustment = week <= currentWeek ? getCycleVolumeAdjustment(program, answers, week, programStartDate, trainingLog) : null;
@@ -5234,7 +5259,7 @@ function ProgramBuilder() {
         if (mode !== "home" || !program || !advancedSettingsReady || advancedSettings.autoCycle === false) return;
         let cancelled = false;
         const check = () => {
-            if (document.visibilityState !== "hidden" && weekNumber(programStartDate) > CYCLE_WEEKS)
+            if (document.visibilityState !== "hidden" && activeCycleWeekNumber(programStartDate, trainingLog) > CYCLE_WEEKS)
                 startNewProgramCycle(program, answers, { automatic: true, canStart: () => !cancelled });
         };
         check();
@@ -5245,7 +5270,7 @@ function ProgramBuilder() {
             clearInterval(timer);
             document.removeEventListener("visibilitychange", check);
         };
-    }, [mode, program, programStartDate, answers, advancedSettingsReady, advancedSettings.autoCycle]);
+    }, [mode, program, programStartDate, answers, trainingLog, advancedSettingsReady, advancedSettings.autoCycle]);
     useEffect(() => {
         if (!program || !mode || ["init", "intro", "quiz"].includes(mode)) return;
         try { window.storage?.set("last-app-mode", mode, false); } catch (_) {}
@@ -5565,9 +5590,7 @@ function ProgramBuilder() {
             const programAnchor = parsedProgramAnchor && !Number.isNaN(parsedProgramAnchor.getTime()) && +parsedProgramAnchor <= Date.now()
                 ? parsedProgramAnchor
                 : todayStart;
-            const cycleWeek = Math.min(CYCLE_WEEKS, weekNumber(programAnchor));
-            const rotationWeek = cycleWeek;
-            const { monday, sunday } = cycleWeekRange(programAnchor, cycleWeek);
+            const { monday, sunday } = currentWeekRange();
             const previousMonday = new Date(monday); previousMonday.setDate(previousMonday.getDate() - 7);
             const previousSunday = new Date(sunday); previousSunday.setDate(previousSunday.getDate() - 7);
             const mondayKey = localDateKey(monday), sundayKey = localDateKey(sunday);
@@ -5629,6 +5652,8 @@ function ProgramBuilder() {
             const mergedLog = [...canonicalByKey.values()];
             setTrainingLog(mergedLog);
             const completedEntries = mergedLog.filter(e => e?.status === "completed");
+            const cycleWeek = Math.min(CYCLE_WEEKS, activeCycleWeekNumber(programAnchor, mergedLog));
+            const rotationWeek = cycleWeek;
 
             const idToInfo = {};
             (program || []).forEach(day => (day.exercises || []).forEach(ex => {
@@ -5817,8 +5842,9 @@ function ProgramBuilder() {
             const nextSetCounts = new Map();
             volumePlans.forEach(plan => plan.exercises.forEach((ex, index) =>
                 nextSetCounts.set(ex.id, Math.max(nextSetCounts.get(ex.id) || 0, plan.sets[index]))));
-            const cycleRange = cycleWeekRange(programAnchor, rotationWeek);
-            const nextCycleWeek = cycleWeekRange(programAnchor, rotationWeek + 1).monday;
+            const cycleRange = currentWeekRange();
+            const nextCycleWeek = new Date(cycleRange.monday);
+            nextCycleWeek.setDate(nextCycleWeek.getDate() + 7);
             const completedCycleVolume = {};
             const completedCyclePortions = {};
             canonical.forEach(entry => {
@@ -6285,7 +6311,7 @@ function ProgramBuilder() {
             catch (e) {
                 // no log
             }
-            const weeksElapsed = Math.min(CYCLE_WEEKS, weekNumber(programStartDate));
+            const weeksElapsed = Math.min(CYCLE_WEEKS, activeCycleWeekNumber(programStartDate, trainingLog));
             const expected = program.length * weeksElapsed;
             // Per-exercise progression: best set at cycle start vs most recent, using full per-day history
             const progressions = [];
@@ -7652,7 +7678,7 @@ function ProgramBuilder() {
             React.createElement("button", { type: "button", className: "mc-v12-btn text-left", onClick: () => setShowSavedSessions(true) },
                 "Séances enregistrées · charges et répétitions"),
             cycleNotice && React.createElement("div", { className: "mc-v12-card", role: "status" }, cycleNotice),
-            weekNumber(programStartDate) > CYCLE_WEEKS && (React.createElement("div", { className: "mc-cycle-alert" },
+            currentWeekNumber > CYCLE_WEEKS && (React.createElement("div", { className: "mc-cycle-alert" },
                 React.createElement("span", { style: { fontSize: 20 } }, "↻"),
                 React.createElement("div", { className: "copy" },
                     React.createElement("div", { className: "title" }, "Ton cycle est terminé"),
@@ -8724,9 +8750,9 @@ function ProgramBuilder() {
                             React.createElement("div", { style: { fontFamily: displayFont, fontSize: 10, color: colors.faint, letterSpacing: "0.04em" }, className: "uppercase" }, "Volume programm\u00E9"),
                             React.createElement("div", { style: { fontFamily: dataFont, fontSize: 11, color: colors.text, marginTop: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 } },
                                 "Semaine ",
-                                Math.min(CYCLE_WEEKS, weekNumber(programStartDate)),
+                                currentWeek,
                                 " \u00B7 ",
-                                getVolumeWeekLabel(weekNumber(programStartDate)))),
+                                getVolumeWeekLabel(currentWeek))),
                         React.createElement("div", { style: { fontFamily: dataFont, fontSize: 10, color: colors.good, textAlign: "right", whiteSpace: "nowrap" } },
                             getCurrentDaySetPlan().reduce((sum, sets) => sum + sets, 0),
                             " séries prévues aujourd’hui")),
@@ -8742,13 +8768,13 @@ function ProgramBuilder() {
                             Math.round(recoveryModifier(todayRecovery).factor * 100),
                             "% volume")),
                     React.createElement("div", { style: { fontSize: 10, color: colors.faint, marginTop: 3 } }, todayRecovery ? (recoveryModifier(todayRecovery).factor < 0.82 ? 'Fatigue élevée : séries réduites aujourd’hui pour protéger ta récupération.' : recoveryModifier(todayRecovery).factor < 0.95 ? 'Fatigue modérée : volume légèrement réduit aujourd’hui.' : 'Récupération bonne : séance prévue normalement.') : 'Fais le check-in sur l’accueil pour personnaliser le volume du jour.')),
-                weekNumber(programStartDate) > CYCLE_WEEKS && (React.createElement("div", { className: "rounded p-2 flex items-center justify-between gap-2 mt-1", style: { background: colors.accentDim, border: `1px solid ${colors.accent}` } },
+                currentWeekNumber > CYCLE_WEEKS && (React.createElement("div", { className: "rounded p-2 flex items-center justify-between gap-2 mt-1", style: { background: colors.accentDim, border: `1px solid ${colors.accent}` } },
                     React.createElement("div", { style: { fontSize: 12, color: colors.text } },
                         "Cycle de ",
                         CYCLE_WEEKS,
                         " semaines termin\u00E9 \u2014 temps de renouveler le programme."),
                     React.createElement("button", { onClick: goToReview, className: "px-2 py-1 rounded uppercase shrink-0", style: { fontFamily: displayFont, fontSize: 10, background: colors.accent, color: "#181B18" } }, "Nouveau"))),
-                isDeloadWeek(programStartDate) && (React.createElement("div", { className: "rounded p-2 mt-1", style: { background: `${colors.good}22`, border: `1px solid ${colors.good}` } },
+                isDeloadWeek(programStartDate, trainingLog) && (React.createElement("div", { className: "rounded p-2 mt-1", style: { background: `${colors.good}22`, border: `1px solid ${colors.good}` } },
                     React.createElement("div", { style: { fontSize: 12, color: colors.text } }, "\uD83E\uDEB6 Semaine de deload \u2014 volume r\u00E9duit (~40%) pour bien r\u00E9cup\u00E9rer avant ton prochain programme."))),
                 showLog && (React.createElement(React.Fragment, null,
                     React.createElement("div", { className: "flex gap-1.5 mt-1" }, last7DaysStatus(trainingLog).map((d, i) => (React.createElement("div", { key: i, className: "flex flex-col items-center gap-1", style: { flex: 1 } },
